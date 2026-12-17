@@ -21,7 +21,8 @@ pkill -f "$here/relay.py" 2>/dev/null || true
 nohup python3 "$here/relay.py" "$home" >/dev/null 2>&1 &
 until python3 -c 'import imaplib; imaplib.IMAP4_SSL("127.0.0.1", 3993)' 2>/dev/null; do sleep 1; done
 python3 "$here/seed.py" "$home"
-printf '#!/bin/sh\nSSL_CERT_FILE=%s PYTHONPATH=%s:%s exec python3 -m homer "$@"\n' "$home/cert.pem" "$(dirname "$here")" \
+# its own XDG_RUNTIME_DIR, so it never talks to the homer service that syncs your real mail
+printf '#!/bin/sh\nXDG_RUNTIME_DIR=%s SSL_CERT_FILE=%s PYTHONPATH=%s:%s exec python3 -m homer "$@"\n' "$home" "$home/cert.pem" "$(dirname "$here")" \
   "$(python3 -m site --user-site)" \
   > "$home/bin/homer" && chmod +x "$home/bin/homer"
 echo "ready: HOME=$home PATH=$home/bin:\$PATH homer"

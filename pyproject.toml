@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "homer-mail"
-version = "0.1.0"
+version = "0.2.0"
 description = "Multi-account mail CLI and TUI: Gmail/IMAP and Microsoft 365 (Outlook) from the terminal"
 readme = "README.md"
 license = "MIT"

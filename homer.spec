@@ -1,5 +1,5 @@
 Name:           homer
-Version:        0.1.0
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Multi-account mail CLI and TUI for Gmail/IMAP and Microsoft 365
 License:        MIT
@@ -57,5 +57,32 @@ PYTHONPATH=%{buildroot}%{_datadir}/%{name} %{buildroot}%{_bindir}/%{name} --help
 %{_datadir}/%{name}/
 
 %changelog
+* Fri Dec 18 2026 Romir Zadoo <romirzadoo1@gmail.com> - 0.2.0-1
+- Security: check the certificates of IMAP and SMTP servers
+- Security: block scripts and remote content in mail opened in the browser
+- Security: keep the cache and config folders private to your user
+- Security: delete opened mail and attachments from the cache after a day
+- Security: strip terminal control characters from printed mail
+- Security: pin the bundled Python packages by hash
+- Add `homer rules` for Outlook rules and Gmail filters
+- Add `homer daemon`, a service that syncs mail in the background
+- Add desktop notifications for new mail, chosen per folder
+- Sign mail with OpenPGP, and check the signatures on mail you get
+- Add `homer rmdir` to delete a folder
+- Show Outlook mail by IDs that stay the same between lists
+- TUI: 21 themes, four of them Homer's own, with a live preview
+- TUI: set the colours for unread, sent, replied-to and quoted mail
+- TUI: open in a kitty window with theme fonts and background images
+- TUI: write replies beside the mail you're answering
+- TUI: mail templates
+- TUI: pick attachments from a filtered list, several at a time
+- TUI: open attachments without saving them
+- TUI: list, add, edit and delete server rules
+- TUI: choose the server folder when archiving or moving mail
+- TUI: rename accounts
+- TUI: cleaner newsletters, and v opens mail in the browser from the list
+- TUI: steadier scrolling, and J and K for one line
+- TUI: fix closing the folder pane, unticking folders and a missing editor
+
 * Sun Oct 11 2026 Romir Zadoo <romirzadoo1@gmail.com> - 0.1.0-1
 - First RPM release
