@@ -1,6 +1,7 @@
 """Offline self-check: python3 test_homer.py"""
 import email
 import email.policy
+import re
 import tempfile
 from pathlib import Path
 
@@ -401,7 +402,7 @@ logins = []
 gmail.post_form = lambda url, data: {"error": "invalid_grant"}
 gmail.secret_get = lambda name, kind: "rt"
 gmail.http_json = lambda url, tok, data=None, method=None: {"filter": [], "token": tok}
-gmail._google_login = lambda name, acct: logins.append(name) or gmail._gtokens.update({name: "fresh"})
+gmail._google_login = lambda name, acct: logins.append(name) or gmail._gtokens.update({name: ("fresh", time.time())})
 gmail._gtokens.clear()
 with contextlib.redirect_stderr(io.StringIO()) as err:
     assert gmail._api("g", gacct, "/settings/filters")["token"] == "fresh" and logins == ["g"]
@@ -424,6 +425,72 @@ except SystemExit as e:
 finally:
     http.server.HTTPServer, gmail.webbrowser.open = real_server, real[4]
 print("rules ok")
+
+# editing rules: an empty list, move "" and archive False take a part off; None leaves it alone
+def gm(changes, add=(), rm=(), **action):
+    """What's left of a filter's action after the changes."""
+    base = {"criteria": {"from": "a@x.com"}, "action": {"addLabelIds": list(add), "removeLabelIds": list(rm), **action}}
+    new = gmail._native({**blank, **changes}, base, lambda name: "Label_" + name)
+    assert new["criteria"] == base["criteria"]
+    return new["action"]
+
+
+moves = dict(add=["Label_7", "STARRED"], rm=["INBOX", "UNREAD"])
+assert gm({}, **moves) == {"addLabelIds": ["Label_7", "STARRED"], "removeLabelIds": ["INBOX", "UNREAD"]}
+assert gm({"move": ""}, **moves) == {"addLabelIds": ["STARRED"], "removeLabelIds": ["UNREAD"]}  # back in the inbox
+assert gm({"move": "", "archive": True}, **moves) == {"addLabelIds": ["STARRED"], "removeLabelIds": ["INBOX", "UNREAD"]}
+assert gm({"archive": False}, **moves) == gm({}, **moves)  # it's a move, which skips the inbox too
+assert gm({"move": ""}, add=["Label_9", "Label_7"], rm=["INBOX"]) == {"addLabelIds": ["Label_7"]}  # the one _rule shows
+assert gm({"move": ""}, add=["Label_7"]) == {"addLabelIds": ["Label_7"]}  # only a label, never a move
+assert gm({"archive": False}, rm=["INBOX", "UNREAD"]) == {"removeLabelIds": ["UNREAD"]}
+assert gm({"archive": False, "move": "8"}, rm=["INBOX"]) == {"addLabelIds": ["Label_8"], "removeLabelIds": ["INBOX"]}
+assert gm({"archive": False, "move": ""}, rm=["INBOX"], forward="b@x.com") == {"forward": "b@x.com"}
+assert gm({"forward": []}, forward="b@x.com") == {}
+assert gmail._native({**blank, "has": []}, gf)["criteria"] == {"from": "a@x.com OR b@x.com"}
+
+assert outlook._native(blank, ol)["actions"] == ol["actions"] and outlook._native(blank, ol)["conditions"] == ol["conditions"]
+n = outlook._native({**blank, "from": [], "move": "", "subject": ["due"]}, ol)  # the exact-address form goes as well
+assert n["conditions"] == {"hasAttachments": True, "subjectContains": ["due"]} and n["actions"] == {"stopProcessingRules": True}
+fw = {"conditions": {"senderContains": ["a"], "subjectContains": ["b"]},
+      "actions": {"moveToFolder": "F1", "forwardTo": [{"emailAddress": {"address": "b@x.com"}}]}}
+n = outlook._native({**blank, "subject": [], "forward": []}, fw)
+assert n["conditions"] == {"senderContains": ["a"]} and n["actions"] == {"moveToFolder": "F1"}
+assert outlook._native({**blank, "move": "", "archive": True}, fw, lambda f: f)["actions"]["moveToFolder"] == "archive"
+assert outlook._native({**blank, "has": ["x"]}, {"conditions": None})["conditions"] == {"bodyOrSubjectContains": ["x"]}
+
+# rules tokens are replaced after 45 minutes; a lapsed sign-in opens no browser where nobody would see it (the TUI)
+real = (gmail.post_form, gmail.secret_get, gmail.http_json, gmail._google_login, outlook._token, outlook.http_json)
+asked = []
+gmail.post_form = lambda url, data: asked.append("g") or {"access_token": f"t{len(asked)}"}
+gmail.secret_get = lambda name, kind: "rt"
+gmail.http_json = outlook.http_json = lambda url, tok, data=None, method=None: tok
+outlook._token = lambda name, acct, scope: asked.append("o") or (f"t{len(asked)}", None)
+gmail._gtokens.clear()
+outlook._rules_apis.clear()
+try:
+    for call, kept in ((lambda: gmail._api("g", gacct, "/labels"), gmail._gtokens),
+                       (lambda: outlook._rules_call("g", {}), outlook._rules_apis)):
+        asked.clear()
+        assert [call(), call()] == ["t1", "t1"]
+        kept["g"] = *kept["g"][:-1], time.time() - 44 * 60
+        assert call() == "t1"
+        kept["g"] = *kept["g"][:-1], time.time() - 46 * 60
+        assert [call(), call()] == ["t2", "t2"] and len(asked) == 2
+    gmail.post_form = lambda url, data: {"error": "invalid_grant"}
+    gmail._google_login = lambda name, acct: asked.append("browser")
+    gmail._gtokens.clear()
+    gmail.BROWSER = False
+    try:
+        gmail._api("g", gacct, "/labels")
+        raise AssertionError("a lapsed sign-in should stop here")
+    except SystemExit as e:
+        assert str(e).splitlines()[1] == "run: homer login -a g --rules" and "browser" not in asked
+finally:
+    gmail.BROWSER = True
+    gmail.post_form, gmail.secret_get, gmail.http_json, gmail._google_login, outlook._token, outlook.http_json = real
+    gmail._gtokens.clear()
+    outlook._rules_apis.clear()
+print("rules editing ok")
 
 # S5: the CLI prints mail without terminal control characters, keeping newlines and tabs
 assert cli.plain("a\x1b[31mb\r\x9bc\x07\n\td") == "a[31mbc\n\td"
@@ -666,6 +733,13 @@ else:
                 await pilot.press("enter", "s")
                 await pilot.pause(0.2)
                 assert app.screen is main and store.load_maps()["g"]["Feed"] == []
+                for close in ("f", "escape"):  # the pane's own keys close it
+                    await pilot.press("f")
+                    await pilot.pause(0.2)
+                    assert main.has_class("panes")
+                    await pilot.press(close)
+                    await pilot.pause(0.2)
+                    assert not main.has_class("panes") and main.query_one("#list").has_focus
                 await pilot.press("f")
                 await pilot.pause(0.2)
                 main.query_one(tui.FolderPane).highlighted = 0  # the account row
@@ -864,6 +938,104 @@ else:
                 assert "1 new in Mailbox" in str(main.query_one(tui.Status).render())
 
         asyncio.run(drive6())
+
+        # O opens an attachment from a copy in VIEW, from the list (any mail of the conversation) and the reader:
+        # one straight away, several through a box that picks by position, as two can share a name
+        def with_files(*files, logo=False):
+            m = email.message.EmailMessage()
+            m.set_content("see attached")
+            if logo:
+                m.add_attachment(b"png", maintype="image", subtype="png", filename="logo.png", disposition="inline",
+                                 cid="<logo@x>")
+            for name, data in files:
+                m.add_attachment(data, maintype="application", subtype="octet-stream", filename=name)
+            return m
+
+        amails = {"1": with_files(("plan.pdf", b"plan"), logo=True), "2": with_files(),  # t1: the older one has it
+                  "3": with_files(("[v2] notes.txt", b"first"), ("[v2] notes.txt", b"second")),
+                  "4": with_files(logo=True)}
+        abox = [row(i, "INBOX", "a@x.com", t, f"2026-10-11T{h}:00:00+00:00")
+                for i, t, h in ((1, "t1", 10), (2, "t1", 13), (3, "t2", 12), (4, "t3", 11))]
+        gate = threading.Event()  # shut, the server doesn't answer
+        gate.set()
+        fake_a = types.SimpleNamespace(**{
+            **vars(fake), "summaries": lambda n, a, f, k, q=None: [dict(m) for m in abox] if f == "INBOX" else [],
+            "fetch_raw": lambda n, a, f, ref: gate.wait(10) and amails[ref].as_bytes()})
+
+        async def drive_attach():
+            tui.app.BACKENDS = {"gmail": fake_a}
+            store.CACHE = Path(tmp) / "cache_attach"
+            app = tui.Homer({"accounts": {"g": {"email": "me@x.com"}}}, "g")
+            async with app.run_test(size=(140, 30)) as pilot:
+                await pilot.pause(0.6)
+                main = app.screen
+                status = lambda: str(app.screen.query_one(tui.Status).render())
+                got = lambda: [p.read_bytes() for p in opened]
+
+                async def press(*keys):
+                    await pilot.press(*keys)
+                    await pilot.pause(0.4)
+
+                assert [c["key"] for c in main.convs] == ["t1", "t2", "t3"]
+                await press("O")
+                assert got() == [b"plan"] and status() == "Opened plan.pdf" and app.screen is main, (opened, status())
+                assert opened[0].parent == tui.base.VIEW
+
+                await press("j", "O")
+                assert isinstance(app.screen, tui.modals.AttachPicker) and len(opened) == 1
+                lst = app.screen.query_one("#parts")
+                assert [str(o.prompt) for o in lst.options] == ["[v2] notes.txt  ·  5 B", "[v2] notes.txt  ·  6 B"]
+                await press("a", "down", "enter")  # a ticks all when saving; here it does nothing
+                assert got()[1:] == [b"second"] and status() == "Opened [v2] notes.txt" and app.screen is main
+                await press("O", "escape")
+                assert len(opened) == 2 and app.screen is main
+
+                await press("enter", "O")  # the same from the open conversation
+                reader = app.screen_stack[-2]
+                await press("enter")
+                assert got()[2:] == [b"first"] and app.screen is reader and status() == "Opened [v2] notes.txt"
+                await press("s", "down", "O")  # s still saves, with O to look first, and stays open
+                assert got()[3:] == [b"second"] and app.screen.query_one(tui.modals.SelectionList)
+                assert not list(saves.iterdir())
+                await press("enter")
+                assert app.screen is reader and [f.read_bytes() for f in saves.iterdir()] == [b"second"]
+                await press("q", "j", "O")  # an inline image is not an attachment
+                assert len(opened) == 4 and status() == "No attachments"
+                await press("enter", "O")
+                assert len(opened) == 4 and status() == "No attachments" and app.screen is not main
+                await press("q", "g", "enter", "p", "enter", "O")  # the older mail, expanded
+                assert got()[4:] == [b"plan"] and status() == "Opened plan.pdf"
+                await press("q")
+
+                for leave, back in (("j", "k"), ("f", "enter"), ("question_mark", "escape")):
+                    gate.clear()
+                    main.raws.clear()
+                    await press("O", leave)  # gone to another row, pane or window before the mails arrive
+                    gate.set()
+                    await pilot.pause(0.6)
+                    assert len(opened) == 5, leave
+                    await press(back)
+                assert app.screen is main
+
+                main.outbox.append({"id": "o1", "acct": main.acct, "msg": orig, "state": "failed",
+                                    "st": {"attach": ["x"], "text": ""}})
+                main.rebuild()
+                await press("g", "O")  # mail still in the outbox has nothing on the server to open
+                assert len(opened) == 5 and status() == "Nothing to open yet" and app.screen is main, status()
+
+        saves, opened = Path(tmp) / "downloads", []
+        saves.mkdir()
+        holders = [m for m in (tui.base, tui.modals, tui.reader) if hasattr(m, "DOWNLOADS")]
+        real = tui.base.VIEW, tui.base.open_external, tui.base.DOWNLOADS
+        tui.base.VIEW, tui.base.open_external = Path(tmp) / "view_attach", opened.append
+        for m in holders:
+            m.DOWNLOADS = saves
+        try:
+            asyncio.run(drive_attach())
+        finally:
+            tui.base.VIEW, tui.base.open_external = real[:2]
+            for m in holders:
+                m.DOWNLOADS = real[2]
         daemon.running = real_running
 
         # the kitty window: synthwave's page and glass cards are made see-through in exactly the colours Textual
@@ -891,6 +1063,180 @@ else:
 
         asyncio.run(drive7())
 
+        # rules: L in the folder pane lists the account's; the form sends only what changed, and stays until it's saved
+        empty = {**blank, **{k: [] for k in ("from", "to", "subject", "has", "label", "forward")}, "enabled": True,
+                 "archive": False, "read": False, "delete": False, "other": False, "name": ""}
+        rules = {"g": [{**empty, "id": "G1", "from": ["bank@x.com"], "move": "Bills", "read": True},
+                       {**empty, "id": "G2", "subject": ["Sale, [today] only"], "label": ["News"]},
+                       {**empty, "id": "G3", "read": True, "other": True}],  # only conditions homer doesn't show
+                 "inst": [{**empty, "id": "O1", "name": "Dean", "enabled": False, "from": ["dean@x.com"],
+                           "move": "Deep folder"}]}
+        sent, fail, gate = [], {}, threading.Event()
+        gate.set()
+
+        def served(fn):
+            def call(n, a, *args):
+                gate.wait(5)
+                if fn in fail:
+                    raise SystemExit(fail[fn])
+                if fn == "rules_list":
+                    return [dict(r) for r in rules[n]]
+                sent.append((fn, *args))
+                if fn == "rm_rule":
+                    rules[n] = [r for r in rules[n] if r["id"] != args[0]]
+            return call
+        ruled = types.SimpleNamespace(**{
+            **vars(fake), "folders": lambda n, a: ["INBOX", "Bills", "R&-D", "Caf&AOk-", "[Gmail]/All Mail"],
+            **{fn: served(fn) for fn in ("rules_list", "add_rule", "edit_rule", "rm_rule")}})
+
+        async def drive_rules():
+            tui.app.BACKENDS = {"gmail": ruled, "outlook": ruled}
+            app = tui.Homer({"accounts": {"g": {"email": "me@x.com"},
+                                          "inst": {"email": "me@i.com", "provider": "outlook"}}}, "g")
+            async with app.run_test(size=(110, 30)) as pilot:
+                async def press(*keys):
+                    await pilot.press(*keys)
+                    await pilot.pause(0.3)
+
+                def shown():
+                    return "\n".join(s.text.rstrip() for s in app.screen._compositor.render_strips())
+
+                def status():
+                    return str(app.screen.query_one(tui.Status).render())
+
+                def field(k):
+                    return app.screen.query_one(f"#{k}")
+
+                await pilot.pause(0.5)
+                await press("f", "L")  # on a folder of g
+                assert isinstance(app.screen, tui.RulesScreen) and app.screen.acct.name == "g"
+                assert re.search(r"\n Goes to +Senders\n+ Bills +bank@x.com\n mark read\n", shown()), shown()
+                assert re.search(r"\n News +subject: Sale, \[today\] only\n label only\n", shown()), shown()
+                assert re.search(r"\n mark read +all mail\n \+ other settings\n", shown()), shown()
+                await press("enter")
+                assert isinstance(app.screen, tui.RuleScreen) and field("from").value == "bank@x.com"
+                assert [n for _, n in field("move")._options][1:] == ["Bills", "R&D", "Café"]  # labels of yours, decoded
+                assert not app.screen.query("#name")
+                await press("ctrl+s")
+                assert status().startswith("Nothing changed") and sent == []
+                await press("end", *" OR card@x.com", "ctrl+s")  # only From goes, and the list comes back
+                assert sent.pop() == ("edit_rule", "G1", {**blank, "from": ["bank@x.com", "card@x.com"]})
+                assert isinstance(app.screen, tui.RulesScreen) and not sent
+
+                await press("enter", "ctrl+u", "ctrl+s")  # the last condition can't go
+                assert "would apply to all mail" in status() and sent == []
+                await press(*"bank@x.com")
+                field("read").value = False
+                field("move").clear()
+                await press("ctrl+s")
+                assert "Say what happens" in status() and sent == []
+                field("archive").value = True
+                fail["edit_rule"] = "homer: server 500: no\nrun: something"
+                await press("ctrl+s")
+                assert status() == "! server 500: no\nrun: something" and "run: something" in shown()
+                assert field("from").value == "bank@x.com" and field("archive").value
+                fail.clear()
+                await press("ctrl+s")
+                assert sent.pop() == ("edit_rule", "G1", {**blank, "move": "", "archive": True, "read": False})
+
+                await press("j", "enter")  # a label alone counts as an action
+                assert field("subject").value == "Sale, [today] only"
+                field("subject").value = "Sale, today OR Offer, now"
+                await press("ctrl+s")
+                assert sent.pop() == ("edit_rule", "G2", {**blank, "subject": ["Sale, today", "Offer, now"]})
+                await press("j", "enter")  # never had conditions homer shows, so the rest can still change
+                field("delete").value = True
+                await press("ctrl+s")
+                assert sent.pop() == ("edit_rule", "G3", {**blank, "delete": True})
+
+                await press("n", "ctrl+s")
+                assert "would apply to all mail" in status()
+                await press(*"a@x.com", "ctrl+s")
+                assert "Say what happens" in status()
+                for value, problem in (("b@x.com c@x.com", "look like an address"), ("b@", "look like an address"),
+                                       ("b@x.com, c@x.com", "one address only")):
+                    field("forward").value = value
+                    await press("ctrl+s")
+                    assert problem in status() and sent == [], (value, status())
+                field("forward").value = "b@x.com,"
+                gate.clear()
+                await press("ctrl+s", "ctrl+s", "escape")  # still on its way: no second rule, and no leaving
+                assert isinstance(app.screen, tui.RuleScreen) and status() == "Saving…"
+                await press("ctrl+t")  # the theme window is over the form when the server answers
+                gate.set()
+                await pilot.pause(0.5)
+                await press("escape")
+                await pilot.pause(0.3)
+                assert sent == [("add_rule", {**blank, "from": ["a@x.com"], "forward": ["b@x.com"]})]
+                assert isinstance(app.screen, tui.RulesScreen)
+                sent.clear()
+
+                await press("g", "D")
+                assert "Delete this rule?" in shown() and "from: bank@x.com" in shown()
+                await press("escape")
+                assert sent == [] and len(app.screen.rules) == 3
+                fail["rm_rule"] = "homer: server 500"
+                await press("D", "y")
+                assert status() == "! server 500" and len(app.screen.rules) == 3
+                fail.clear()
+                await press("D", "y")
+                assert sent.pop() == ("rm_rule", "G1") and [r["id"] for r in app.screen.rules] == ["G2", "G3"]
+                await press("question_mark")
+                assert "read them from the server again" in shown()
+                await press("escape")
+
+                fail["rules_list"] = "homer: Google ended it\nrun: homer login -a g --rules"
+                await press("ctrl+r")
+                assert "Google ended it\n run: homer login -a g --rules" in shown() and app.screen.rules == []
+                fail.clear()
+                rules["g"].clear()
+                await press("ctrl+r")
+                assert "No rules yet" in shown()
+                gate.clear()
+                await press("ctrl+r", "escape")  # closed while loading
+                gate.set()
+                await pilot.pause(0.3)
+                assert isinstance(app.screen, tui.MainScreen)
+
+                await press("j", "j", "j", "j", "L")  # past Archive and Trash: inst, a closed account
+                assert app.screen.acct.name == "inst", app.screen.acct.name
+                assert re.search(r"\n Deep folder +dean@x.com\n “Dean”\n off\n", shown()), shown()
+                await press("enter")
+                assert field("name").value == "Dean" and not app.screen.query("#archive")
+                assert field("move").value == "Deep folder"  # not in the listing, kept anyway
+                field("name").value = " "
+                await press("ctrl+s")
+                assert "needs a name" in status()
+                field("name").value = "The dean"
+                field("forward").value = "b@x.com, c@x.com"
+                await press("ctrl+s")
+                assert sent.pop() == ("edit_rule", "O1", {**blank, "name": "The dean", "forward": ["b@x.com", "c@x.com"]})
+                await press("enter")
+                field("move").value = "Bills"
+                await press("escape")  # cancel sends nothing
+                assert sent == [] and isinstance(app.screen, tui.RulesScreen)
+                many = [f"N{i}@X.COM" for i in range(40)]  # long rules: two lines, and all of it under the cursor
+                rules["inst"] = [{**empty, "id": i, "name": "", "from": many, "move": i} for i in ("B", "A")]
+                await press("ctrl+r")
+                assert [r["id"] for r in app.screen.rules] == ["A", "B"]
+                assert shown().count("n39@x.com") == 1 and len(re.findall(r"\+\d+ more", shown())) == 1
+                first = shown().index("n39@x.com")
+                await press("j")
+                assert shown().count("n39@x.com") == 1 and shown().index("n39@x.com") > first
+                await press("D")
+                assert "n2@x.com or 37 more" in re.sub(r"\W*\n\W*", " ", shown()).lower(), shown()
+                await press("escape")
+                await press("escape", "j", "L")  # + new folder: the open account
+                assert app.screen.acct.name == "g"
+
+        asyncio.run(drive_rules())
+
+        # inside the TUI a lapsed Google sign-in says what to run instead of waiting for a browser
+        real_app, tui.app.Homer = tui.app.Homer, lambda cfg, name: types.SimpleNamespace(run=lambda: done.append(gmail.BROWSER))
+        tui.main({}, None)
+        assert done.pop() is False
+        tui.app.Homer, gmail.BROWSER = real_app, True
+
         # templates: the account's default fills a new mail, t wraps what's written, {first} is the recipient's name
         assert store.apply_template("Hi {first},\n\n{body}\n\nRomir\n", "text\n") == ("Hi {first},\n\ntext\n\nRomir\n", 3)
         assert store.apply_template("Cheers,\nR\n", "hi") == ("Cheers,\nR\n\nhi", 4)  # no {body}: text goes after
@@ -909,15 +1255,16 @@ else:
                 await pilot.press("c")
                 await pilot.pause(0.3)
                 compose = app.screen
-                assert compose.st["text"].startswith("Dear {first},") and compose.st["cursor"] == 3
-                compose.action_body = lambda: None  # stands in for $EDITOR
+                body = compose.query_one("#body")
+                assert compose.st["text"].startswith("Dear {first},") and body.cursor_location == (2, 0)
                 await pilot.press(*"Kavitha Das <k@x.com>")
                 compose.st["text"] = "See you Friday."
                 await pilot.press("escape", "t")
                 await pilot.pause(0.3)
                 await pilot.press(*"short", "enter")
                 await pilot.pause(0.3)
-                assert compose.st["text"] == "See you Friday.\n\nA.\n" and compose.st["cursor"] == 1
+                assert compose.st["text"] == body.text == "See you Friday.\n\nA.\n"
+                assert body.has_focus and body.cursor_location == (0, 15)  # on the {body} line, to go on writing
                 compose.st["text"] = "Dear {first},\n\nSee you Friday.\n"
                 assert compose.build().get_body(("plain",)).get_content().startswith("Dear Kavitha,")
 
@@ -940,4 +1287,151 @@ else:
                 await pilot.press("escape")
 
         asyncio.run(drive8())
+
+        # writing: the box takes every letter while it's focused and the keys are commands only after Esc (D9), with
+        # the mail you're answering beside it, or above it in a narrow window
+        long = email.message_from_bytes(orig.as_bytes() + b"".join(b"line %d\r\n" % i for i in range(60)),
+                                        policy=email.policy.default)
+        fake9 = types.SimpleNamespace(**{
+            **vars(fake), "fetch_raw": lambda *a: long.as_bytes(),
+            "summaries": lambda n, a, f, k, q=None: [row(1, "INBOX", "bob@x.com", "r1", "2026-10-11T10:00:00+05:30")]
+            if f == "INBOX" else []})
+
+        async def drive_reply():
+            tui.app.BACKENDS = {"gmail": fake9}
+            store.CACHE = Path(tmp) / "cache9"
+            app = tui.Homer({"accounts": {"g": {"email": "me@x.com"}}}, "g")
+            app.suspend = contextlib.nullcontext  # a headless run has no terminal to hand over
+            async with app.run_test(size=(120, 30)) as pilot:
+                screen = lambda: "\n".join("".join(s.text for s in strip)
+                                           for strip in app.screen._compositor.render_strips())
+                status = lambda: str(app.screen.query_one(tui.Status).render())
+                await pilot.pause(0.5)
+                await pilot.press("r")
+                await pilot.pause(0.4)
+                compose = app.screen
+                st, body, shown = compose.st, compose.query_one("#body"), compose.query_one("#original")
+                assert "See you" in screen() and "line 3" in screen() and body.has_focus
+                assert shown.region.right <= body.region.x and shown.region.y == body.region.y  # side by side
+                await pilot.press(*"sDqbk", "enter", *"jX")  # commands elsewhere, letters here
+                await pilot.pause(0.1)
+                assert app.screen is compose and st["text"] == st["path"].read_text() == body.text == "sDqbk\njX"
+                msg = compose.build()
+                assert homer.body_text(msg).startswith("sDqbk\njX\n")
+                assert (msg["To"], msg["Cc"], msg["Subject"]) == ("Bob <bob@x.com>", None, "Re: Plans")
+                assert msg["In-Reply-To"] == "<m2@x.com>" and msg["References"] == "<m1@x.com> <m2@x.com>"
+
+                # ctrl+down scrolls the original, not the box; j and k do the same after Esc and type nothing
+                at = body.cursor_location
+                await pilot.press("ctrl+down", "ctrl+down", "ctrl+down", "ctrl+up")
+                await pilot.pause(0.1)
+                assert shown.scroll_y == 2 and body.cursor_location == at and body.has_focus
+                await pilot.press("escape", "j", "j", "k")
+                await pilot.pause(0.1)
+                assert shown.scroll_y == 3 and st["text"] == "sDqbk\njX" and compose.focused is None
+                await pilot.press("tab", "shift+tab")  # to To (From is fixed), and back round past the original
+                await pilot.pause(0.1)
+                assert body.has_focus
+
+                # a narrow window puts the original above the box, live, and leaves room to write in 24 rows
+                await pilot.resize_terminal(80, 24)
+                await pilot.pause(0.3)
+                assert shown.region.bottom <= body.region.y and shown.region.width == 80
+                assert body.region.height >= 4 and shown.region.height >= 4 and "Bob" not in body.text
+                await pilot.resize_terminal(120, 30)
+                await pilot.pause(0.3)
+                assert shown.region.right <= body.region.x
+
+                # ctrl+e: the same text in the editor, on the same line, and back
+                real_run, ran = subprocess.run, []
+
+                def editor(cmd, **kw):
+                    ran.append(cmd)
+                    path = Path(cmd[-1])
+                    path.write_text(path.read_text() + "\nfrom nano")
+                os_env = dict(os.environ)
+                os.environ["VISUAL"] = "nano"
+                subprocess.run = editor
+                try:
+                    await pilot.press("ctrl+e")
+                    await pilot.pause(0.1)
+                    assert ran == [["nano", "+2", str(st["path"])]]
+                    assert st["text"] == body.text == "sDqbk\njX\nfrom nano" and status().startswith("s send")
+                    # an editor that leaves no file, or one that isn't text: what you had is kept
+                    subprocess.run = lambda cmd, **kw: Path(cmd[-1]).unlink()
+                    await pilot.press("b")
+                    await pilot.pause(0.1)
+                    assert "Couldn't read" in status() and st["path"].read_text() == st["text"] == body.text
+                    subprocess.run = lambda cmd, **kw: Path(cmd[-1]).write_bytes(b"caf\xe9")
+                    await pilot.press("b")
+                    await pilot.pause(0.1)
+                    assert "UTF-8" in status() and st["path"].with_suffix(".editor").read_bytes() == b"caf\xe9"
+                    assert st["path"].read_text() == st["text"] == body.text == "sDqbk\njX\nfrom nano"
+                finally:
+                    subprocess.run = real_run
+
+                # an editor that isn't installed: it says so, and nothing is lost, in the templates either
+                try:
+                    os.environ["VISUAL"] = "no-such-editor-9"
+                    await pilot.press("b")
+                    await pilot.pause(0.1)
+                    assert app.screen is compose and "no-such-editor-9, wasn't found" in status()
+                    assert st["text"] == body.text == "sDqbk\njX\nfrom nano"
+                    await pilot.press("t", "ctrl+e")
+                    await pilot.pause(0.2)
+                    assert app.screen is compose and "wasn't found" in status()
+                    await pilot.press("t", *"new", "enter")
+                    await pilot.pause(0.2)
+                    await pilot.press(*"unwritten", "enter")
+                    await pilot.pause(0.2)
+                    assert app.screen is compose and "wasn't found" in status() and "unwritten" not in store.templates()
+                finally:
+                    os.environ.clear()
+                    os.environ.update(os_env)
+
+                # D after Esc discards, and undo brings the text and the original back
+                await pilot.press("D")
+                await pilot.pause(0.2)
+                assert isinstance(app.screen, tui.MainScreen) and not st["path"].exists()
+                await pilot.press("u")
+                await pilot.pause(0.4)
+                assert app.screen.query_one("#body").text == "sDqbk\njX\nfrom nano" and "See you" in screen()
+
+                # ctrl+s right behind the last letters, typed while homer was busy: they're sent too
+                for k in "!?":
+                    app.post_message(events.Key(k, k))
+                app.post_message(events.Key("ctrl+s", None))
+                await pilot.pause(0.4)
+                assert isinstance(app.screen, tui.MainScreen) and "!?" in homer.body_text(app.outbox[0]["msg"])
+                await pilot.press("u")
+                await pilot.pause(0.4)
+                await pilot.press("escape", "D")
+                await pilot.pause(0.2)
+
+                # forward starts in To, with the original alongside
+                await pilot.press("F")
+                await pilot.pause(0.4)
+                assert app.screen.query_one("#to").has_focus and "line 3" in screen()
+                await pilot.press("escape", "D")
+                await pilot.pause(0.2)
+
+                # a new mail: the box has the window to itself, and Enter in Subject goes into it
+                await pilot.press("c")
+                await pilot.pause(0.3)
+                body = app.screen.query_one("#body")
+                assert not app.screen.query("#original") and body.region.width == 120
+                app.screen.query_one("#subject").focus()
+                await pilot.press("enter", "h", "i")
+                await pilot.pause(0.1)
+                assert body.has_focus and app.screen.st["text"] == "hi"
+                # a theme picked over the form keeps the text
+                await pilot.press("ctrl+t", "j", "enter")
+                await pilot.pause(0.3)
+                assert body.text == "hi"
+                await pilot.press("escape", "D")
+                await pilot.pause(0.2)
+                assert isinstance(app.screen, tui.MainScreen)
+
+        from textual import events
+        asyncio.run(drive_reply())
         print("tui ok")

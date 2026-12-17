@@ -17,14 +17,15 @@ from .. import daemon, store
 from ..common import body_text, parse_query
 from . import base
 from .base import (
-    CAUGHT, HELP, PAGE, READ_AFTER, STYLE, SYNC_EVERY, WIDE, conv_blocks, err, list_row, loc, open_in_browser,
-    parse, send_now,
+    CAUGHT, HELP, PAGE, READ_AFTER, STYLE, SYNC_EVERY, WIDE, conv_blocks, err, files_of, list_row, loc,
+    open_in_browser, parse, send_now,
 )
 from .widgets import ConvView, FolderPane, Header, MailList, SearchBar, Status
 from .reader import ReaderScreen
 from .compose import ComposeScreen
-from .modals import ConfirmModal, HelpScreen, MovePicker, NameModal, QuitScreen
+from .modals import ConfirmModal, HelpScreen, MovePicker, NameModal, QuitScreen, open_attachments
 from .folders import MapScreen
+from .rules import RulesScreen
 
 
 class MainScreen(Screen):
@@ -47,6 +48,7 @@ class MainScreen(Screen):
         Binding("f", "folders", "folders"),
         Binding("T", "single", show=False),
         Binding("v", "browser", show=False),
+        Binding("O", "attachments", show=False),
         Binding("plus", "more", show=False),
         Binding("ctrl+r", "sync", show=False),
         Binding("escape", "clear", show=False),
@@ -589,12 +591,28 @@ class MainScreen(Screen):
         open_in_browser(msg)
         self.say("Opened in the browser")
 
+    def action_attachments(self):
+        """The files of every mail in the conversation, old to new, so O works on any row marked +."""
+        acct, c = self.acct, self.current()
+        if c is None or not c["msgs"]:
+            self.say("Nothing to open yet")
+            return
+
+        def then():  # the mails can take a while: do nothing if you've moved on to another row, pane or window
+            cur = self.current()
+            if self.app.screen is self and cur and cur["key"] == c["key"] and self.check_action("attachments", ()):
+                open_attachments(self.app, [p for m in c["msgs"] for p in files_of(self.raws[loc(acct, m)])], self.say)
+
+        self.fetch_all(acct, c["msgs"], then)
+
     LIST_ONLY = {"compose", "reply", "move", "toggle_read", "pick_move", "select", "undo", "scroll", "scroll_line", "search",
-                 "folders", "single", "more", "sync", "clear", "browser"}
+                 "folders", "single", "more", "sync", "clear", "browser", "attachments"}
 
     def check_action(self, action, parameters):
         """The list's keys are off while the folder pane or the search bar has the focus; the pane's own
         keys (n E R D f) call screen actions too and must stay on."""
+        if action == "folders" and isinstance(self.focused, FolderPane):
+            return True  # f and Esc close the pane
         if action in self.LIST_ONLY and isinstance(self.focused, (FolderPane, Input)):
             return False
         return True
@@ -781,6 +799,11 @@ class MainScreen(Screen):
         tail = "" if daemon.running() else ". They come from the background service: homer daemon enable"
         self.say(f"Notifications for {acct.label} · {folder}: {'on' if folder in notify[acct.name] else 'off'}{tail}")
 
+    def action_rules(self):
+        """L: the server-side rules of the account the cursor is on or in."""
+        pick = self.pane_pick()
+        self.app.push_screen(RulesScreen(self.app.accounts[pick[1] if len(pick) > 1 else self.pane_acct]))
+
     def action_rename_folder(self):
         pick = self.pane_pick()
         if pick and pick[0] == "a":
@@ -852,7 +875,7 @@ class MainScreen(Screen):
     def new_state(self, acct, kind, **kw):
         st = {"acct": acct, "kind": kind, "orig": None, "to": "", "cc": "", "bcc": "", "subject": "", "attach": [],
               "text": "", "conv": None, "draft": None, "headers": {}, "path": base.DRAFTS / f"{uuid.uuid4().hex}.txt",
-              "fresh": True}
+              "mail": None}
         name = acct.acct.get("template" if kind == "new" else "reply_template")
         tpl = store.template(name) if name else ""
         if tpl and "text" not in kw:  # the account's default template; a reopened draft keeps its own text
@@ -868,16 +891,17 @@ class MainScreen(Screen):
         if c is None or not c["msgs"]:
             return
         m = c["msgs"][-1]
-        self.fetch_all(self.acct, [m], lambda: self.start_reply(kind, c, self.raws[loc(self.acct, m)]))
+        self.fetch_all(self.acct, [m], lambda: self.start_reply(kind, c, m, self.raws[loc(self.acct, m)]))
 
-    def start_reply(self, kind, c, orig):
+    def start_reply(self, kind, c, m, orig):
         subject = orig["Subject"] or ""
         if kind == "forward":
-            st = self.new_state(self.acct, kind, orig=orig, conv=c["key"],
+            st = self.new_state(self.acct, kind, orig=orig, mail=m, conv=c["key"],
                                 subject=subject if subject.lower().startswith(("fwd:", "fw:")) else f"Fwd: {subject}")
         else:
             to, cc = store.reply_recipients(self.acct.acct, orig, kind == "all")
-            st = self.new_state(self.acct, kind, orig=orig, conv=c["key"], to=", ".join(to), cc=", ".join(cc),
+            st = self.new_state(self.acct, kind, orig=orig, mail=m, conv=c["key"], to=", ".join(to),
+                                cc=", ".join(cc),
                                 subject=subject if subject.lower().startswith("re:") else f"Re: {subject}")
         self.compose_screen(st)
 

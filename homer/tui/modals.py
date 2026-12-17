@@ -14,7 +14,7 @@ from textual.widgets import Input, OptionList, SelectionList, Static
 from textual.widgets.selection_list import Selection
 
 from ..common import save_attachments
-from .base import CAUGHT, DOWNLOADS, VIEW, err, human, open_external, send_now
+from .base import CAUGHT, DOWNLOADS, err, human, open_external, open_part, send_now
 
 
 class Box(ModalScreen):
@@ -79,33 +79,54 @@ class TemplatePicker(MovePicker):
 
 
 class AttachPicker(Box):
+    """Tick attachments to save, or with `opening` pick the one to open. Dismisses with the saved paths, or the
+    opened file's name."""
     BINDINGS = [Binding("escape", "dismiss(None)", "cancel"), Binding("a", "all", "all"),
                 Binding("enter", "save", "save", priority=True), Binding("O", "open", "open")]
 
-    def __init__(self, parts):
+    def __init__(self, parts, opening=False):
         super().__init__()
-        self.parts = parts
+        self.parts, self.opening = parts, opening
 
     def compose(self):
+        rows = [Text(f"{p.get_filename()}  ·  {human(len(p.get_payload(decode=True) or b''))}") for p in self.parts]
         with Vertical(classes="box"):
+            if self.opening:
+                yield Static(Text("Open attachment", "bold"))
+                yield OptionList(*rows, id="parts")
+                yield Static(Text("Enter open  Esc cancel", "dim"))
+                return
             yield Static(Text("Save attachments", "bold"))
-            yield SelectionList(*[Selection(f"{p.get_filename()}  ·  {human(len(p.get_payload(decode=True) or b''))}", i)
-                                  for i, p in enumerate(self.parts)], id="parts")
+            yield SelectionList(*[Selection(r, i) for i, r in enumerate(rows)], id="parts")
             yield Static(Text(f"to {DOWNLOADS}\nspace pick  a all  Enter save  O open  Esc cancel", "dim"))
 
     def action_all(self):
-        self.query_one(SelectionList).select_all()
+        if not self.opening:
+            self.query_one(SelectionList).select_all()
 
     def action_save(self):
+        if self.opening:
+            self.action_open()
+            return
         lst = self.query_one(SelectionList)
         chosen = lst.selected or ([lst.highlighted] if lst.highlighted is not None else [])
         self.dismiss(save_attachments([self.parts[i] for i in chosen], DOWNLOADS))
 
+    @on(OptionList.OptionSelected)  # a click on a row when opening; SelectionList keeps its own clicks, for ticking
     def action_open(self):
-        lst = self.query_one(SelectionList)
+        lst = self.query_one("#parts", OptionList)
         if lst.highlighted is not None:
-            VIEW.mkdir(parents=True, exist_ok=True)
-            open_external(save_attachments([self.parts[lst.highlighted]], VIEW)[0])
+            name = open_part(self.parts[lst.highlighted])
+            if self.opening:
+                self.dismiss(name)
+
+
+def open_attachments(app, parts, say):
+    """O: the one attachment straight away, or a box to pick from several."""
+    if len(parts) > 1:
+        app.push_screen(AttachPicker(parts, opening=True), lambda name: name and say(f"Opened {name}"))
+    else:
+        say(f"Opened {open_part(parts[0])}" if parts else "No attachments")
 
 
 class LinkPicker(Box):

@@ -131,7 +131,7 @@ def templates():
 def template(name):
     try:
         return (TEMPLATES / f"{name}.txt").read_text()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return ""
 
 

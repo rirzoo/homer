@@ -10,12 +10,13 @@ from textual.binding import Binding
 from textual.screen import Screen
 from textual.widgets import Footer, Static
 
-from .. import store
+from .. import gmail, store
 from ..cli import BACKENDS
 from . import kitty
 from .base import ROLES, STYLE, clean_view
 from .widgets import Header
 from .mainscreen import MainScreen
+from .compose import ComposeScreen
 from .reader import ReaderScreen
 from .look import LookScreen
 from .themes import DROPPED, THEMES, chrome
@@ -74,18 +75,34 @@ class Homer(App):
     #suggest { display: none; height: auto; max-height: 8; width: 60; margin-left: 10; border: $homer-box $panel-lighten-2; }
     #suggest.on { display: block; }
     #attachments { height: auto; padding: 0 1; border-top: $homer-rule $homer-rule-color; }
-    #bodyscroll { height: 1fr; padding: 0 1; }
+    #writing { height: 1fr; }
+    #original { width: 1fr; border-right: $homer-rule $homer-rule-color; padding: 0 1; }
+    #pen { width: 1fr; }
+    Body { background: $background; scrollbar-size-vertical: 1; }
+    #tail { height: auto; padding: 0 1; }
+    ComposeScreen.narrow #writing { layout: vertical; }
+    ComposeScreen.narrow #original { border-right: none; border-bottom: $homer-rule $homer-rule-color; }
+    ComposeScreen.narrow #pen { min-height: 7; }
     Box { align: center middle; background: $background 60%; }
     .box { width: 64; height: auto; max-height: 80%; padding: 1 2; border: $homer-box $accent; background: $surface; }
     .box.wide { width: 84; }
     .box Input { border: tall $panel-lighten-2; }
     .box OptionList, .box SelectionList { height: auto; max-height: 14; }
     #srcs { height: 1fr; }
+    #rules { height: 1fr; }
+    #rules > .option-list--option { padding: 0 1; text-style: none; }
+    #rules > .option-list--option-highlighted, #rules:focus > .option-list--option-highlighted { text-style: none; }
+    #rulesnote { padding: 1 1; height: auto; }
+    #ruleform { height: 1fr; }
+    #ruleform .label { width: 14; }
+    #ruleform Select { width: 1fr; }
+    .rulehead { padding: 0 1; color: $text-muted; }
+    RulesScreen Status, RuleScreen Status { height: auto; max-height: 6; }  /* an error's second line says what to run */
     #explain, #mkdir { padding: 1 1 0 1; height: auto; }
     /* a tinted cursor, not a solid $primary bar, so the colour roles stay readable on the row it's on */
-    #list > .option-list--option-highlighted, #roles > .option-list--option-highlighted {
+    #list > .option-list--option-highlighted, #rules > .option-list--option-highlighted, #roles > .option-list--option-highlighted {
         color: $foreground; background: $primary 15%; }
-    #list:focus > .option-list--option-highlighted, #roles:focus > .option-list--option-highlighted,
+    #list:focus > .option-list--option-highlighted, #rules:focus > .option-list--option-highlighted, #roles:focus > .option-list--option-highlighted,
     #samplelist > .option-list--option-highlighted { color: $foreground; background: $primary 30%; }
     #look { height: 1fr; }
     #lookleft { width: 44; border-right: $homer-rule $homer-rule-color; }
@@ -189,6 +206,8 @@ class Homer(App):
                     s.fill_pane()
             elif isinstance(s, ReaderScreen):
                 s.paint()
+            elif isinstance(s, ComposeScreen):
+                s.show_original()
 
     def action_pick_theme(self):
         if isinstance(self.screen, LookScreen):
@@ -217,5 +236,6 @@ def main(cfg, name):
     if kitty.wanted(cfg) and kitty.open_window():
         return  # homer carries on in its kitty window; this terminal gets its prompt back
     clean_view()
+    gmail.BROWSER = False
     Homer(cfg, name).run()
 

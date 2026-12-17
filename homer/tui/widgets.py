@@ -49,7 +49,8 @@ class FolderPane(NoWrap):
                 Binding("enter", "select", "open"), Binding("n", "screen.new_folder", "new folder"),
                 Binding("E", "screen.edit_folder", "edit mapping"), Binding("R", "screen.rename_folder", "rename"),
                 Binding("D", "screen.delete_folder", "delete folder"),
-                Binding("N", "screen.notify_folder", "notifications"), Binding("f", "screen.folders", "close"),
+                Binding("N", "screen.notify_folder", "notifications"), Binding("L", "screen.rules", show=False),
+                Binding("f", "screen.folders", "close"),
                 Binding("escape", "screen.folders", "close", show=False)]
 
 

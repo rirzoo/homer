@@ -4,8 +4,8 @@
 account's homer folders into the TUI's cache, so the TUI opens on current mail, and it shows a desktop notification
 for new unread mail in the folders you picked with N in the TUI. Commands hand it their arguments over a Unix socket
 and print what it sends back, so they skip connecting and logging in (about 1.3s of a 2s Gmail `list`); without the
-service they run as before. It exits after MAX_AGE (the rules/filters tokens are cached without ever being
-refreshed), when homer's code changes, and on `homer login`, and systemd starts a fresh one. HOMER_DAEMON=0 keeps
+service they run as before. It exits after MAX_AGE (so no access token it holds reaches the end of its
+hour), when homer's code changes, and on `homer login`, and systemd starts a fresh one. HOMER_DAEMON=0 keeps
 commands from using it."""
 import contextlib
 import io
