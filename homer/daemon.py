@@ -18,11 +18,15 @@ import sys
 import threading
 import time
 import traceback
+from datetime import datetime
+from html import escape
 from pathlib import Path
 
 # not rules: a lapsed Gmail filter sign-in opens the browser and prints the link, which needs your own terminal
 COMMANDS = {"folders", "list", "read", "send", "reply", "forward", "move", "mark", "mkdir", "rmdir"}
 MAX_AGE = 45 * 60  # access tokens last about an hour
+KEEP_SEEN = 500  # mails remembered per watched server folder, so one that leaves the listing and returns isn't new
+CLOCK_SKEW = 3600  # seconds a mail's own date may lag behind its arrival
 SOCK = Path(os.environ.get("XDG_RUNTIME_DIR") or Path("~/.cache/homer").expanduser()) / "homer.sock"
 PKG = Path(__file__).resolve().parent
 UNIT = Path("~/.config/systemd/user/homer.service").expanduser()
@@ -127,17 +131,93 @@ def handle(req):
 
 
 def notify(title, body):
+    body = escape(body, quote=False).replace("\\", r"\\")  # it's read as markup, and notify-send expands \n in it
     try:
-        subprocess.run(["notify-send", "-a", "homer", title, body], stdin=subprocess.DEVNULL,
+        subprocess.run(["notify-send", "-a", "homer", "--", title, body], stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         pass  # no notification daemon: the mail is still in the cache for the TUI
 
 
+def _line(m, width):
+    """One mail in a notification: "14:05  Maya Rao: Subject", with the day as well when it isn't from today."""
+    from .store import long_when, when_dt
+    at = when_dt(m["when"]).astimezone() if m["when"] else None
+    clock = "" if at is None else f"{at:%H:%M}  " if at.date() == datetime.now().date() else f"{long_when(at)}  "
+    text = " ".join(f"{m['name'] or m['addr']}: {m['subject'] or '(no subject)'}".split())
+    return clock + (text if len(text) <= width else text[:width - 1] + "…")
+
+
+def announce(label, folder, new):
+    """Up to three new mails get a notification each; more share one that lists the newest five."""
+    if len(new) <= 3:
+        for m in new:
+            notify(f"homer · {label} · {folder}", _line(m, 200))
+        return
+    lines = [_line(m, 70) for m in new[:5]] + ([f"and {len(new) - 5} more"] if len(new) > 5 else [])
+    notify(f"homer · {label} · {len(new)} new in {folder}", "\n".join(lines))
+
+
+def arrivals(msgs, sources, seen):
+    """The mail in a listing that came in since the service last looked, newest first. `seen` is the service's own
+    record, server folder -> {at, ids}, and is updated here; the cached listing won't do, since the TUI writes it too.
+    A listing holds only the newest mails, so archiving one lets an older one in at the bottom: unseen mail below
+    everything seen is old, not new. With nothing seen left to compare with, the mail's date decides. A folder not
+    looked at before has no new mail, and mail already seen in another watched folder isn't new either."""
+    from .store import when_dt
+    new = []
+    for src in sources:
+        rows = {m["msgid"] or f"{src}:{m['id']}": m for m in msgs if m["folder"] == src}
+        old = seen.get(src)
+        if old:
+            known = {k for s in seen.values() for k in s["ids"]}
+            last = max((i for i, k in enumerate(rows) if k in old["ids"]), default=None)
+            new += [m for i, (k, m) in enumerate(rows.items()) if k not in known and (
+                i < last if last is not None else when_dt(m["when"]).timestamp() > old["at"] - CLOCK_SKEW)]
+        ids = dict.fromkeys([*rows, *(old["ids"] if old else [])])
+        seen[src] = {"at": time.time(), "ids": list(ids)[:KEEP_SEEN]}
+    return sorted(new, key=lambda m: when_dt(m["when"]), reverse=True)
+
+
+def sync_account(acct, watched):
+    """Fetch one account's homer folders (not Trash) into the TUI's cache, and announce new unread mail in the
+    watched ones. The record of seen mail is on disk, so a restart never announces mail twice, and it keeps only
+    watched folders, so turning one back on doesn't announce what came in while it was off."""
+    from .store import PAGE
+    record = acct.dir / "seen"  # not .json: those are the cached listings
+
+    def save():
+        acct.dir.mkdir(parents=True, exist_ok=True)
+        tmp = record.with_suffix(".tmp")
+        tmp.write_text(json.dumps(seen))
+        tmp.replace(record)
+
+    try:
+        if acct.special is None:
+            acct.load_special()
+        folders = {f: srcs for f, srcs in acct.folders().items() if f != "Trash"}
+        try:
+            before = json.loads(record.read_text())
+        except (FileNotFoundError, ValueError):
+            before = {}
+        keep = {s for f, srcs in folders.items() if f in watched for s in srcs}
+        seen = {s: v for s, v in before.items() if s in keep}
+        if len(seen) < len(before):
+            save()
+        for folder, sources in folders.items():
+            msgs = acct.fetch(folder, PAGE)
+            acct.store(folder, msgs)
+            if folder in watched:
+                new = [m for m in arrivals(msgs, sources, seen) if m["unread"] and m["addr"].lower() not in acct.me]
+                save()
+                announce(acct.label, folder, new)
+    except (Exception, SystemExit):
+        pass  # offline, signed out or the keyring locked: try again next round
+
+
 def sync_once():
-    """Fetch every account's homer folders (not Trash) into the TUI's cache, and announce new unread mail in the
-    folders picked for notifications. New means not in the cached listing it replaces, so a restart or the TUI
-    syncing in between never announces mail twice, and a first sync (nothing cached yet) announces nothing.
+    """One round: every account at the same time, each on its own connection. Within an account the folders go one by
+    one, since a connection takes one request at a time and Archive needs the other folders' listings.
     Absolute paths only: a CLI command may have changed the directory meanwhile."""
     from . import cli, store
     from .common import load_config
@@ -145,30 +225,18 @@ def sync_once():
         cfg, maps, state = load_config(), store.load_maps(), store.load_state()  # re-read: the TUI may change them
     except (Exception, SystemExit):
         return
+    threads = []
     for name, a in cfg.get("accounts", {}).items():
         backend = cli.BACKENDS.get(a.get("provider", "gmail"))
         if backend is None:
             continue
         acct = store.Account(name, a, backend, maps, state.get("names", {}).get(name))
         watched = state.get("notify", {}).get(name, ["Mailbox"])
-        try:
-            if acct.special is None:
-                acct.load_special()
-            for folder in [f for f in acct.folders() if f != "Trash"]:
-                old = acct.cached(folder)
-                msgs = acct.fetch(folder, store.PAGE)
-                acct.store(folder, msgs)
-                seen = {m["msgid"] for m in old}
-                new = [m for m in msgs if m["unread"] and m["msgid"] not in seen and m["addr"].lower() not in acct.me]
-                if not (old and new and folder in watched):
-                    continue
-                if len(new) > 3:
-                    notify(f"homer · {acct.label}", f"{len(new)} new in {folder}")
-                else:
-                    for m in new:
-                        notify(f"homer · {acct.label} · {folder}", f"{m['name'] or m['addr']}: {m['subject']}")
-        except (Exception, SystemExit):
-            continue  # offline, signed out or the keyring locked: try again next round
+        threads.append(threading.Thread(target=sync_account, args=(acct, watched), daemon=True))
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
 
 
 def sync_loop():
