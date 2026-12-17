@@ -7,7 +7,7 @@ Set Height 760
 Set Padding 20
 Set TypingSpeed 45ms
 Hide
-Type 'export HOME=/tmp/maya PATH=/tmp/maya/bin:$PATH EDITOR=vi PS1="$ " && cd && clear'
+Type 'export HOME=/tmp/maya PATH=/tmp/maya/bin:$PATH PS1="$ " && cd && clear'
 Enter
 Show
 Type "homer"
@@ -23,12 +23,8 @@ Type "q"
 Sleep 1s
 Type "r"
 Sleep 1.5s
-Type "iThe error screens are in the deck now, slides 14 to 17."
-Sleep 500ms
-Escape
-Type ":wq"
-Enter
-Sleep 3s
+Type "The error screens are in the deck now, slides 14 to 17."
+Sleep 2s
 Ctrl+S
 Sleep 4s
 Hide

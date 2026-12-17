@@ -310,6 +310,12 @@ The actions are `--move FOLDER`, `--archive`, `--read`, `--delete` and `--forwar
 
 Gmail filters have no names, and Gmail can't change one in place. On Gmail, `edit` adds the changed filter and then deletes the old one, so the filter gets a new id. A Gmail filter forwards to one address at most, and only to an address you've verified under *Settings → Forwarding*.
 
+#### Rules in the TUI
+
+In the TUI, press `f`, put the cursor on an account or one of its folders, and press `L` to see that account's rules. `n` adds a rule. `Enter` edits the one under the cursor. `D` deletes it after asking. In the form, put `OR` between several values for one field (`a@x.com OR b@x.com`), and commas between forwarding addresses. `ctrl+s` saves and `Esc` cancels. Homer sends only the fields you changed. It won't save a rule with no conditions left, because that would apply to all your mail. If you edit a Gmail filter and pick a new folder in "Move to", it replaces every label the filter adds.
+
+The TUI doesn't open Google's sign-in page. When your sign-in for filters has run out, it shows the `homer login` command to run.
+
 #### Setting up rules on Gmail
 
 The app password only covers IMAP and SMTP, and IMAP can't see filters. Homer reaches them through the Gmail API, which needs an OAuth client from a Google Cloud project of your own. You set this up once:
@@ -379,6 +385,7 @@ Nothing waits on the server. Archive, delete, move and mark take effect on scree
 | `/` | search; `Tab` in the search bar switches between this folder and all folders | |
 | `f` | folders and accounts | |
 | `s` / `o` | | save attachments / open a link |
+| `O` | open an attachment in its app | same |
 | `v` | open the mail in your browser, with its embedded images | same |
 | `?` | every key for the window you're in | same |
 | `q` | quit | back to the list |
@@ -387,19 +394,25 @@ Search takes one syntax on every account: `from:` `to:` `subject:` `is:unread` `
 
 ### Folders
 
-Every account has the same four folders: Mailbox (your inbox and your sent mail together), Drafts, Archive and Trash. You can add your own per account with `n` in the folder pane, and `E` picks which server folders or Gmail labels feed one. In that list `Space` or `Enter` ticks a folder and `s` saves. If you untick everything, Mailbox and Archive go back to their defaults, and a folder of your own stays but shows nothing. Archive is the catch-all: it shows whatever isn't in Mailbox or one of your own folders. If Archive or one of your own folders is fed by more than one server folder, `e` and `M` ask which one the mail goes into, and the one you picked last is at the top. `Esc` leaves the mail where it is. Moves to Mailbox always go to your inbox. Homer writes these choices to `~/.config/homer/folders.toml`. It never creates, renames or deletes anything on the server; use `homer mkdir` and `homer rmdir` for that.
+Every account has the same four folders: Mailbox (your inbox and your sent mail together), Drafts, Archive and Trash. You can add your own per account with `n` in the folder pane, and `E` picks which server folders or Gmail labels feed one. In that list `Space` or `Enter` ticks a folder and `s` saves. If you untick everything, Mailbox and Archive go back to their defaults, and a folder of your own stays but shows nothing. Archive is the catch-all: it shows whatever isn't in Mailbox or one of your own folders. If Archive or one of your own folders is fed by more than one server folder, `e` and `M` ask which one the mail goes into, and the one you picked last is at the top. `Esc` leaves the mail where it is. Moves to Mailbox always go to your inbox. Homer writes these choices to `~/.config/homer/folders.toml`. Homer never creates, renames or deletes a folder on the server. Use `homer mkdir` and `homer rmdir` for that.
 
 `R` renames one of your folders, or the account under the cursor. An account's new name is only what the TUI shows, so `-a` and `homer login` still take the name from your config. The names live in `~/.config/homer/tui.toml`.
 
 `N` turns desktop notifications on or off for the folder under the cursor, and a folder that notifies is marked `♪`. Mailbox notifies unless you change it. The notifications come from the background service, so they need `homer daemon enable`.
 
+`L` opens the server rules of the account under the cursor. See [Rules in the TUI](#rules-in-the-tui).
+
+`O` opens an attachment in its usual app without saving it to `~/Downloads`. If there are several, you pick one. In the list it covers every mail in the conversation. In an open conversation it covers the mails you've expanded.
+
 Newsletters often carry a plain-text copy full of tracking links and image placeholders. The TUI leaves those out, counts the links (`o` picks one) and lists only real attachments. A mail with images or heavy formatting says so above its text, and `v` shows it in your browser with its formatting and embedded images. Homer blocks remote images, tracking pixels and scripts, so the sender can't tell that you opened it.
 
 ### Writing mail
 
-`c`, `r`, `R` and `F` open a form. You type the recipients (with suggestions from people you've mailed) and the subject in Homer, and the body in your own editor (`$VISUAL`, else `$EDITOR`, else `vi`), which `b` or `Enter` in the Subject field opens. Inside the form `Esc` switches from typing to single-key commands: `s` send, `t` template, `a` attach, `d` save a draft, `q` close (keeps a draft), `D` discard. `ctrl+s` sends from anywhere.
+`c`, `r`, `R` and `F` open a form. You type the recipients (Homer suggests people you've mailed), the subject and the body in Homer. A reply opens the writing box with the mail you're answering beside it. Under 100 columns, that mail goes above the box instead. `ctrl+↑` and `ctrl+↓` scroll that mail while you write. `ctrl+e` in the box opens the same text in your own editor (`$VISUAL`, else `$EDITOR`, else `vi`). What you save there comes back to the box.
 
-`t` in the form picks a template: a text file in `~/.config/homer/templates/` with your greeting, any fixed opening and your sign-off. `{body}` marks where your own text goes, and your editor opens on that line. `{first}` turns into the first recipient's first name when the mail is sent or saved. Text you've already written goes where `{body}` is, or under the template if it has no `{body}`. For example, `~/.config/homer/templates/formal.txt`:
+Inside the form, `Esc` switches from typing to single-key commands: `s` send, `b` your editor, `t` template, `a` attach, `d` save a draft, `q` close (keeps a draft), `D` discard. `j` and `k` then scroll the mail you're answering. `ctrl+s` sends from anywhere in the form.
+
+`t` in the form picks a template: a text file in `~/.config/homer/templates/` with your greeting, any fixed opening and your sign-off. `{body}` marks where your own text goes. The cursor lands on that line. `{first}` turns into the first recipient's first name when the mail is sent or saved. Text you've already written goes where `{body}` is, or under the template if it has no `{body}`. For example, `~/.config/homer/templates/formal.txt`:
 
 ```
 Dear {first},
@@ -485,9 +498,9 @@ If you're stuck or something's broken, [open an issue](https://github.com/rirzoo
 
 Homer runs on your computer, and there's no Homer server. It connects only to the mail services in your config. For Gmail, those are Google's IMAP and SMTP servers, plus Google's sign-in and the Gmail API once you set up filters. For Microsoft 365, they're Microsoft's sign-in and its mail APIs. Homer collects no analytics and sends nothing to the Homer project or anyone else.
 
-App passwords and sign-in tokens are stored in your system keyring. The config file holds your addresses and app client IDs. Under `~/.cache/homer`, Homer keeps the message lists it last showed you, mail you're writing in the TUI until it's sent, and messages you've opened in a browser or another app. Only your user can open that folder or `~/.config/homer`. Each time the TUI starts, it deletes opened messages more than a day old. You can delete that folder at any time. If you turn on the background service, it holds your open mail connections and sign-in tokens in memory while it runs, and it refreshes the cached message lists every two minutes. Only your user can reach it, through a socket in your private runtime folder.
+App passwords and sign-in tokens are stored in your system keyring. The config file holds your addresses and app client IDs. Under `~/.cache/homer`, Homer keeps the message lists it last showed you, mail you're writing in the TUI until it's sent, and messages and attachments you've opened in a browser or another app. Only your user can open that folder or `~/.config/homer`. Each time the TUI starts, it deletes opened messages more than a day old. You can delete that folder at any time. If you turn on the background service, it holds your open mail connections and sign-in tokens in memory while it runs, and it refreshes the cached message lists every two minutes. Only your user can reach it, through a socket in your private runtime folder.
 
-Once you allow filter access, Homer reads and changes your Gmail filters and reads your label names, and it does this only when you run a command that needs them. Homer's use of information received from Google APIs adheres to the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements.
+Once you allow filter access, Homer reads and changes your Gmail filters and reads your label names. It does this only when you run a command that needs them, or open the rules window in the TUI. Homer's use of information received from Google APIs adheres to the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements.
 
 To remove what Homer keeps, run `secret-tool clear service homer` for the passwords and tokens and `rm -r ~/.cache/homer` for the cache. You can also revoke Homer's access to your Google account at <https://myaccount.google.com/permissions>.
 
