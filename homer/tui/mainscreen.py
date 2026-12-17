@@ -17,13 +17,13 @@ from .. import daemon, store
 from ..common import body_text, parse_query
 from . import base
 from .base import (
-    CAUGHT, HELP, PAGE, READ_AFTER, STYLE, SYNC_EVERY, WIDE, conv_blocks, err, list_row, loc, open_in_browser,
-    parse, send_now,
+    CAUGHT, HELP, PAGE, READ_AFTER, STYLE, SYNC_EVERY, WIDE, conv_blocks, err, files_of, list_row, loc,
+    open_in_browser, parse, send_now,
 )
 from .widgets import ConvView, FolderPane, Header, MailList, SearchBar, Status
 from .reader import ReaderScreen
 from .compose import ComposeScreen
-from .modals import ConfirmModal, HelpScreen, MovePicker, NameModal, QuitScreen
+from .modals import ConfirmModal, HelpScreen, MovePicker, NameModal, QuitScreen, open_attachments
 from .folders import MapScreen
 
 
@@ -47,6 +47,7 @@ class MainScreen(Screen):
         Binding("f", "folders", "folders"),
         Binding("T", "single", show=False),
         Binding("v", "browser", show=False),
+        Binding("O", "attachments", show=False),
         Binding("plus", "more", show=False),
         Binding("ctrl+r", "sync", show=False),
         Binding("escape", "clear", show=False),
@@ -589,8 +590,22 @@ class MainScreen(Screen):
         open_in_browser(msg)
         self.say("Opened in the browser")
 
+    def action_attachments(self):
+        """The files of every mail in the conversation, old to new, so O works on any row marked +."""
+        acct, c = self.acct, self.current()
+        if c is None or not c["msgs"]:
+            self.say("Nothing to open yet")
+            return
+
+        def then():  # the mails can take a while: do nothing if you've moved on to another row, pane or window
+            cur = self.current()
+            if self.app.screen is self and cur and cur["key"] == c["key"] and self.check_action("attachments", ()):
+                open_attachments(self.app, [p for m in c["msgs"] for p in files_of(self.raws[loc(acct, m)])], self.say)
+
+        self.fetch_all(acct, c["msgs"], then)
+
     LIST_ONLY = {"compose", "reply", "move", "toggle_read", "pick_move", "select", "undo", "scroll", "scroll_line", "search",
-                 "folders", "single", "more", "sync", "clear", "browser"}
+                 "folders", "single", "more", "sync", "clear", "browser", "attachments"}
 
     def check_action(self, action, parameters):
         """The list's keys are off while the folder pane or the search bar has the focus; the pane's own

@@ -829,6 +829,104 @@ else:
                 assert "1 new in Mailbox" in str(main.query_one(tui.Status).render())
 
         asyncio.run(drive6())
+
+        # O opens an attachment from a copy in VIEW, from the list (any mail of the conversation) and the reader:
+        # one straight away, several through a box that picks by position, as two can share a name
+        def with_files(*files, logo=False):
+            m = email.message.EmailMessage()
+            m.set_content("see attached")
+            if logo:
+                m.add_attachment(b"png", maintype="image", subtype="png", filename="logo.png", disposition="inline",
+                                 cid="<logo@x>")
+            for name, data in files:
+                m.add_attachment(data, maintype="application", subtype="octet-stream", filename=name)
+            return m
+
+        amails = {"1": with_files(("plan.pdf", b"plan"), logo=True), "2": with_files(),  # t1: the older one has it
+                  "3": with_files(("[v2] notes.txt", b"first"), ("[v2] notes.txt", b"second")),
+                  "4": with_files(logo=True)}
+        abox = [row(i, "INBOX", "a@x.com", t, f"2026-10-11T{h}:00:00+00:00")
+                for i, t, h in ((1, "t1", 10), (2, "t1", 13), (3, "t2", 12), (4, "t3", 11))]
+        gate = threading.Event()  # shut, the server doesn't answer
+        gate.set()
+        fake_a = types.SimpleNamespace(**{
+            **vars(fake), "summaries": lambda n, a, f, k, q=None: [dict(m) for m in abox] if f == "INBOX" else [],
+            "fetch_raw": lambda n, a, f, ref: gate.wait(10) and amails[ref].as_bytes()})
+
+        async def drive_attach():
+            tui.app.BACKENDS = {"gmail": fake_a}
+            store.CACHE = Path(tmp) / "cache_attach"
+            app = tui.Homer({"accounts": {"g": {"email": "me@x.com"}}}, "g")
+            async with app.run_test(size=(140, 30)) as pilot:
+                await pilot.pause(0.6)
+                main = app.screen
+                status = lambda: str(app.screen.query_one(tui.Status).render())
+                got = lambda: [p.read_bytes() for p in opened]
+
+                async def press(*keys):
+                    await pilot.press(*keys)
+                    await pilot.pause(0.4)
+
+                assert [c["key"] for c in main.convs] == ["t1", "t2", "t3"]
+                await press("O")
+                assert got() == [b"plan"] and status() == "Opened plan.pdf" and app.screen is main, (opened, status())
+                assert opened[0].parent == tui.base.VIEW
+
+                await press("j", "O")
+                assert isinstance(app.screen, tui.modals.AttachPicker) and len(opened) == 1
+                lst = app.screen.query_one("#parts")
+                assert [str(o.prompt) for o in lst.options] == ["[v2] notes.txt  ·  5 B", "[v2] notes.txt  ·  6 B"]
+                await press("a", "down", "enter")  # a ticks all when saving; here it does nothing
+                assert got()[1:] == [b"second"] and status() == "Opened [v2] notes.txt" and app.screen is main
+                await press("O", "escape")
+                assert len(opened) == 2 and app.screen is main
+
+                await press("enter", "O")  # the same from the open conversation
+                reader = app.screen_stack[-2]
+                await press("enter")
+                assert got()[2:] == [b"first"] and app.screen is reader and status() == "Opened [v2] notes.txt"
+                await press("s", "down", "O")  # s still saves, with O to look first, and stays open
+                assert got()[3:] == [b"second"] and app.screen.query_one(tui.modals.SelectionList)
+                assert not list(saves.iterdir())
+                await press("enter")
+                assert app.screen is reader and [f.read_bytes() for f in saves.iterdir()] == [b"second"]
+                await press("q", "j", "O")  # an inline image is not an attachment
+                assert len(opened) == 4 and status() == "No attachments"
+                await press("enter", "O")
+                assert len(opened) == 4 and status() == "No attachments" and app.screen is not main
+                await press("q", "g", "enter", "p", "enter", "O")  # the older mail, expanded
+                assert got()[4:] == [b"plan"] and status() == "Opened plan.pdf"
+                await press("q")
+
+                for leave, back in (("j", "k"), ("f", "enter"), ("question_mark", "escape")):
+                    gate.clear()
+                    main.raws.clear()
+                    await press("O", leave)  # gone to another row, pane or window before the mails arrive
+                    gate.set()
+                    await pilot.pause(0.6)
+                    assert len(opened) == 5, leave
+                    await press(back)
+                assert app.screen is main
+
+                main.outbox.append({"id": "o1", "acct": main.acct, "msg": orig, "state": "failed",
+                                    "st": {"attach": ["x"], "text": ""}})
+                main.rebuild()
+                await press("g", "O")  # mail still in the outbox has nothing on the server to open
+                assert len(opened) == 5 and status() == "Nothing to open yet" and app.screen is main, status()
+
+        saves, opened = Path(tmp) / "downloads", []
+        saves.mkdir()
+        holders = [m for m in (tui.base, tui.modals, tui.reader) if hasattr(m, "DOWNLOADS")]
+        real = tui.base.VIEW, tui.base.open_external, tui.base.DOWNLOADS
+        tui.base.VIEW, tui.base.open_external = Path(tmp) / "view_attach", opened.append
+        for m in holders:
+            m.DOWNLOADS = saves
+        try:
+            asyncio.run(drive_attach())
+        finally:
+            tui.base.VIEW, tui.base.open_external = real[:2]
+            for m in holders:
+                m.DOWNLOADS = real[2]
         daemon.running = real_running
 
         # the kitty window: synthwave's page and glass cards are made see-through in exactly the colours Textual
