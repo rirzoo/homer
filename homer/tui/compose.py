@@ -11,16 +11,16 @@ from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
-from textual.widgets import Footer, Input, OptionList, Static
+from textual.widgets import Footer, Input, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
 from .. import store
 from ..common import attachments, body_text
 from . import base
-from .base import ADDR, HELP, addresses, bad_addresses, err, human, open_external
-from .widgets import Header, Status
+from .base import ADDR, HELP, addresses, bad_addresses, conv_blocks, err, human, loc, open_external
+from .widgets import ConvView, Header, Status
 from .modals import HelpScreen, MovePicker, NameModal, PathModal, TemplatePicker
 
 
@@ -35,23 +35,33 @@ class FromField(Static, can_focus=True):
         self.screen.cycle_from(d)
 
 
+class Body(TextArea):
+    """The writing box. ctrl+e, which Textual has as a second End key, opens your editor."""
+    BINDINGS = [Binding("ctrl+e", "editor", "your editor")]
+
+    def action_editor(self):
+        self.screen.action_body()
+
+
 class ComposeScreen(Screen):
     BINDINGS = [
-        Binding("ctrl+s", "send", "send", priority=True),
+        Binding("ctrl+s", "send", "send"),  # not priority: it would overtake letters typed just before it
         Binding("tab", "field(1)", "next field", show=False),
         Binding("shift+tab", "field(-1)", show=False),
         Binding("down", "arrow(1)", show=False), Binding("up", "arrow(-1)", show=False),
         Binding("escape", "commands", "commands"),
-        Binding("s", "send_key", "send"), Binding("b", "body", "edit body"), Binding("t", "template", "template"),
+        Binding("s", "send_key", "send"), Binding("b", "body", "your editor"), Binding("t", "template", "template"),
         Binding("a", "attach", "attach"),
         Binding("X", "unattach", "remove attachment"), Binding("o", "open", "open attachment"),
         Binding("d", "close('draft')", "save draft"),
         Binding("q", "close('close')", "close"), Binding("D", "close('discard')", "discard"),
+        Binding("ctrl+down", "scroll(1)", show=False), Binding("ctrl+up", "scroll(-1)", show=False),
+        Binding("j", "scroll_key(1)", show=False), Binding("k", "scroll_key(-1)", show=False),
         Binding("question_mark", "help", show=False),
     ]
     FIELDS = ("to", "cc", "bcc", "subject")
-    # single keys: only outside the fields
-    COMMANDS = {"send_key", "body", "template", "attach", "unattach", "open", "close"}
+    # single keys: only outside the fields and the writing box (D9)
+    COMMANDS = {"send_key", "body", "template", "attach", "unattach", "open", "close", "scroll_key"}
     AUTO_FOCUS = ""  # on_mount picks the field; after a popup, stay in command mode instead of jumping to From
 
     def __init__(self, st):
@@ -74,18 +84,28 @@ class ComposeScreen(Screen):
                     yield Input(st[f], id=f)
             yield OptionList(id="suggest")
             yield Static(id="attachments")
-        with VerticalScroll(id="bodyscroll"):
-            yield Static(id="body")
+        with Horizontal(id="writing"):
+            if st["mail"]:
+                yield ConvView(id="original", can_focus=False)  # the cursor stays where you write
+            with Vertical(id="pen"):
+                yield Body(id="body", compact=True, highlight_cursor_line=False,
+                           placeholder="Write here. ctrl+e opens your editor")
+                yield Static(id="tail")
         yield Status()
         yield Footer()
 
     def on_mount(self):
         self.query_one("#from").can_focus = self.st["kind"] == "new"
         self.paint()
-        if self.st["kind"] in ("reply", "all") and self.st.pop("fresh", False):
-            self.call_after_refresh(self.action_body)  # recipients are known, so straight to writing (W9)
-        else:
-            self.query_one("#to").focus()
+        self.fill()
+        # a reply's recipients are known, so straight to writing (W9). set_focus, not focus(), which waits a turn:
+        # a key typed right after r must never find the form in command mode
+        self.set_focus(self.query_one("#body" if self.st["kind"] in ("reply", "all") else "#to"))
+
+    def on_resize(self):
+        """The original beside the box, or above it when there isn't the width."""
+        self.set_class(self.size.width < base.WIDE, "narrow")
+        self.call_after_refresh(self.show_original)
 
     # --- painting ------------------------------------------------------------------------------------
 
@@ -110,28 +130,46 @@ class ComposeScreen(Screen):
         else:
             att.append("(none)   a to add", "dim")
         self.query_one("#attachments", Static).update(att)
-        body = Text()
-        lines = st["text"].rstrip().splitlines()
-        for ln in lines or [""]:
-            body.append("┆ ", "dim")
-            body.append(ln + "\n")
-        if not lines:
-            body.append("┆ ", "dim")
-            body.append("(empty: press b, or Enter in Subject, to write in your editor)\n", "dim")
-        body.append("┆\n┆ ", "dim")
-        body.append("🔒 Sent with homer", "bold")
-        body.append("   (always added, locked)\n", "dim")
-        orig = st["orig"]
-        if orig is not None:
-            n = len(body_text(orig).splitlines())
-            body.append("┆\n┆ ", "dim")
+        tail = Text("🔒 Sent with homer", "bold")  # what goes out after your text
+        tail.append("   (always added, locked)", "not bold dim")
+        m, orig = st["mail"], st["orig"]
+        if m:
+            n, who = len(body_text(orig).splitlines()), m["name"] or m["addr"]
             if st["kind"] == "forward":
                 k = len(attachments(orig))
-                body.append(f"▸ Forwarded message from {orig['From']} ({n} lines"
-                            + (f", {k} attachments)" if k else ")"), "dim")
+                tail.append(f"\n▸ Forwarded message from {who} ({n} lines" + (f", {k} attachments)" if k else ")"),
+                            "not bold dim")
             else:
-                body.append(f"▸ On {orig['Date']}, {orig['From']} wrote: ({n} lines, quoted)", "dim")
-        self.query_one("#body", Static).update(body)
+                when = store.long_when(store.when_dt(m["when"])) if m["when"] else orig["Date"]
+                tail.append(f"\n▸ On {when}, {who} wrote: ({n} lines, quoted)", "not bold dim")
+        self.query_one("#tail", Static).update(tail)
+
+    def show_original(self):
+        """The mail being answered, wrapped to its pane, without the subject block and the line under it: the form
+        has the subject, and a small window needs the rows."""
+        self.query_one(Body).scroll_cursor_visible()
+        st = self.st
+        if st["mail"]:
+            view, acct = self.query_one("#original", ConvView), st["acct"]
+            conv = {"subject": st["subject"], "msgs": [st["mail"]]}
+            mail = conv_blocks(conv, acct, {loc(acct, st["mail"]): st["orig"]}, {0}, view.text_width(50))[0][1]
+            view.render_blocks([mail[mail.plain.index("\n") + 1:]])
+
+    def fill(self):
+        """Put st["text"] in the box after something other than typing changed it. The cursor goes to the template's
+        {body} line if one was just put in, else it stays where it was."""
+        box, line = self.query_one(Body), self.st.pop("cursor", None)
+        at = box.cursor_location
+        box.load_text(self.st["text"])
+        box.move_cursor((line - 1, len(box.document.get_line(line - 1))) if line else at)
+
+    @on(TextArea.Changed)
+    def typed(self):
+        self.st["text"] = self.query_one(Body).text
+        try:
+            self.st["path"].write_text(self.st["text"])  # every change, so a crash loses nothing (D14)
+        except (OSError, UnicodeEncodeError) as e:
+            self.query_one(Status).say(f"! Couldn't keep a copy of your text: {err(e)}", True)
 
     def cycle_from(self, d):
         if self.st["kind"] != "new":
@@ -144,7 +182,7 @@ class ComposeScreen(Screen):
 
     def check_action(self, action, parameters):
         if action in self.COMMANDS:
-            return not isinstance(self.focused, (Input, FromField))
+            return not isinstance(self.focused, (Input, FromField, Body))
         return True
 
     def action_send_key(self):
@@ -152,6 +190,8 @@ class ComposeScreen(Screen):
 
     def on_descendant_focus(self):
         self.refresh_bindings()
+        if not self.query_one(Status).has_class("error"):
+            self.query_one(Status).say("")  # the command keys it lists are off again
 
     def on_descendant_blur(self):
         self.refresh_bindings()
@@ -160,8 +200,15 @@ class ComposeScreen(Screen):
         self.hide_suggest()
         self.set_focus(None)
         self.refresh_bindings()
-        self.query_one(Status).say("s send  b edit body  t template  a attach  o open attachment  X remove one  "
+        self.query_one(Status).say("s send  b your editor  t template  a attach  o open attachment  X remove one  "
                                    "d save draft  q close  D discard  ·  Tab back to the fields")
+
+    def action_scroll(self, d):
+        for view in self.query("#original"):
+            view.scroll_relative(y=d, animate=False, immediate=True)  # or quick presses merge into one
+
+    def action_scroll_key(self, d):
+        self.action_scroll(d)
 
     def action_field(self, d):
         sug = self.query_one("#suggest", OptionList)
@@ -216,39 +263,57 @@ class ComposeScreen(Screen):
     def submitted(self, event):
         if self.query_one("#suggest").has_class("on"):
             self.accept_suggestion()
-        elif event.input.id == "subject":
-            self.action_body()
         else:
-            self.focus_next()
+            self.focus_next()  # from Subject, into the writing box
 
     # --- body and attachments ------------------------------------------------------------------------
 
     def edit(self, path, line=None):
-        """Your editor on a file, at a line when the editor takes +N."""
+        """Your editor on a file, at a line when the editor takes +N. Returns what went wrong, if anything did, for the
+        caller to say last."""
         editor = shlex.split(os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi")
         if line and Path(editor[0]).name in ("vi", "vim", "nvim", "nano", "emacs", "micro"):
             editor.append(f"+{line}")
         with self.app.suspend():
-            subprocess.run([*editor, str(path)])
+            try:  # in here, or homer wouldn't get the terminal back
+                subprocess.run([*editor, str(path)])
+            except FileNotFoundError:
+                return f"! Your editor, {editor[0]}, wasn't found. Set $EDITOR to one that's installed"
+            except OSError as e:
+                return f"! Couldn't start your editor, {editor[0]}: {e.strerror}"
 
     def action_body(self):
+        """The same text in your editor, on the line you're on, then back in the box."""
         path = self.st["path"]
         path.write_text(self.st["text"])
-        self.edit(path, self.st.pop("cursor", None))  # at a template's {body}, if one was just put in
-        self.st["text"] = path.read_text()
-        self.st["saved"] = f"text kept {datetime.now():%H:%M}"
+        problem = self.edit(path, self.query_one(Body).cursor_location[0] + 1)
+        if not problem:
+            try:
+                self.st["text"] = path.read_text()
+                self.st["saved"] = f"text kept {datetime.now():%H:%M}"
+            except OSError as e:
+                problem = f"! Couldn't read the text back ({e.strerror}); it's as it was before your editor"
+            except UnicodeDecodeError:
+                aside = path.replace(path.with_suffix(".editor"))
+                problem = f"! Your editor didn't save UTF-8, so the text is as it was; its file is {aside}"
         self.paint()
+        self.fill()
         self.action_commands()
+        if problem:
+            self.query_one(Status).say(problem, True)
 
     def action_template(self):
-        """Wrap what you've written in a template from ~/.config/homer/templates and open the editor; or write a
-        new template, or change one, in the editor."""
+        """Wrap what you've written in a template from ~/.config/homer/templates and go on writing; or write a new
+        template, or change one, in your editor."""
         def picked(pick):
             if pick == TemplatePicker.NEW:
                 self.app.push_screen(NameModal("New template", "Saved in " + str(store.TEMPLATES), taken), start)
             elif isinstance(pick, tuple):
-                self.edit(store.TEMPLATES / f"{pick[1]}.txt")
-                self.action_template()  # back to the list, to use it or pick another
+                problem = self.edit(store.TEMPLATES / f"{pick[1]}.txt")
+                if problem:
+                    self.query_one(Status).say(problem, True)
+                else:
+                    self.action_template()  # back to the list, to use it or pick another
             elif pick:
                 use(pick)
 
@@ -262,13 +327,17 @@ class ComposeScreen(Screen):
                 path = store.TEMPLATES / f"{name}.txt"
                 store.TEMPLATES.mkdir(parents=True, exist_ok=True)
                 path.write_text(STARTER)
-                self.edit(path, STARTER.count("\n", 0, STARTER.index("{body}")) + 1)
-                use(name)
+                problem = self.edit(path, STARTER.count("\n", 0, STARTER.index("{body}")) + 1)
+                if problem:
+                    path.unlink()  # nobody wrote it
+                    self.query_one(Status).say(problem, True)
+                else:
+                    use(name)
 
         def use(name):
             self.st["text"], self.st["cursor"] = store.apply_template(store.template(name), self.st["text"])
-            self.paint()
-            self.action_body()
+            self.fill()
+            self.query_one(Body).focus()
         self.app.push_screen(TemplatePicker(store.templates()), picked)
 
     def action_attach(self):
@@ -327,7 +396,7 @@ class ComposeScreen(Screen):
         if missing:
             return None, f"Attachment not found: {', '.join(missing)}"
         if not st["text"].strip() and st["kind"] != "forward":
-            return None, "The body is empty. Press b to write it"
+            return "#body", "There's nothing written yet"
         return None, None
 
     def action_send(self):

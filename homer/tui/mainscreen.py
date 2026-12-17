@@ -869,7 +869,7 @@ class MainScreen(Screen):
     def new_state(self, acct, kind, **kw):
         st = {"acct": acct, "kind": kind, "orig": None, "to": "", "cc": "", "bcc": "", "subject": "", "attach": [],
               "text": "", "conv": None, "draft": None, "headers": {}, "path": base.DRAFTS / f"{uuid.uuid4().hex}.txt",
-              "fresh": True}
+              "mail": None}
         name = acct.acct.get("template" if kind == "new" else "reply_template")
         tpl = store.template(name) if name else ""
         if tpl and "text" not in kw:  # the account's default template; a reopened draft keeps its own text
@@ -885,16 +885,17 @@ class MainScreen(Screen):
         if c is None or not c["msgs"]:
             return
         m = c["msgs"][-1]
-        self.fetch_all(self.acct, [m], lambda: self.start_reply(kind, c, self.raws[loc(self.acct, m)]))
+        self.fetch_all(self.acct, [m], lambda: self.start_reply(kind, c, m, self.raws[loc(self.acct, m)]))
 
-    def start_reply(self, kind, c, orig):
+    def start_reply(self, kind, c, m, orig):
         subject = orig["Subject"] or ""
         if kind == "forward":
-            st = self.new_state(self.acct, kind, orig=orig, conv=c["key"],
+            st = self.new_state(self.acct, kind, orig=orig, mail=m, conv=c["key"],
                                 subject=subject if subject.lower().startswith(("fwd:", "fw:")) else f"Fwd: {subject}")
         else:
             to, cc = store.reply_recipients(self.acct.acct, orig, kind == "all")
-            st = self.new_state(self.acct, kind, orig=orig, conv=c["key"], to=", ".join(to), cc=", ".join(cc),
+            st = self.new_state(self.acct, kind, orig=orig, mail=m, conv=c["key"], to=", ".join(to),
+                                cc=", ".join(cc),
                                 subject=subject if subject.lower().startswith("re:") else f"Re: {subject}")
         self.compose_screen(st)
 
