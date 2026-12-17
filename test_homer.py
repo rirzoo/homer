@@ -1,6 +1,7 @@
 """Offline self-check: python3 test_homer.py"""
 import email
 import email.policy
+import re
 import tempfile
 from pathlib import Path
 
@@ -1109,8 +1110,9 @@ else:
                 await pilot.pause(0.5)
                 await press("f", "L")  # on a folder of g
                 assert isinstance(app.screen, tui.RulesScreen) and app.screen.acct.name == "g"
-                assert "\nfrom: bank@x.com -> move to Bills, mark read\n" in shown(), shown()
-                assert "\nsubject: Sale, [today] only -> label News\n" in shown()
+                assert re.search(r"\n Goes to +Senders\n+ Bills +bank@x.com\n mark read\n", shown()), shown()
+                assert re.search(r"\n News +subject: Sale, \[today\] only\n label only\n", shown()), shown()
+                assert re.search(r"\n mark read +all mail\n \+ other settings\n", shown()), shown()
                 await press("enter")
                 assert isinstance(app.screen, tui.RuleScreen) and field("from").value == "bank@x.com"
                 assert [n for _, n in field("move")._options][1:] == ["Bills", "R&D", "Café"]  # labels of yours, decoded
@@ -1198,7 +1200,7 @@ else:
 
                 await press("j", "j", "j", "j", "L")  # past Archive and Trash: inst, a closed account
                 assert app.screen.acct.name == "inst", app.screen.acct.name
-                assert "\nDean (off)  from: dean@x.com -> move to Deep folder\n" in shown()
+                assert re.search(r"\n Deep folder +dean@x.com\n “Dean”\n off\n", shown()), shown()
                 await press("enter")
                 assert field("name").value == "Dean" and not app.screen.query("#archive")
                 assert field("move").value == "Deep folder"  # not in the listing, kept anyway
@@ -1213,6 +1215,17 @@ else:
                 field("move").value = "Bills"
                 await press("escape")  # cancel sends nothing
                 assert sent == [] and isinstance(app.screen, tui.RulesScreen)
+                many = [f"N{i}@X.COM" for i in range(40)]  # long rules: two lines, and all of it under the cursor
+                rules["inst"] = [{**empty, "id": i, "name": "", "from": many, "move": i} for i in ("B", "A")]
+                await press("ctrl+r")
+                assert [r["id"] for r in app.screen.rules] == ["A", "B"]
+                assert shown().count("n39@x.com") == 1 and len(re.findall(r"\+\d+ more", shown())) == 1
+                first = shown().index("n39@x.com")
+                await press("j")
+                assert shown().count("n39@x.com") == 1 and shown().index("n39@x.com") > first
+                await press("D")
+                assert "n2@x.com or 37 more" in re.sub(r"\W*\n\W*", " ", shown()).lower(), shown()
+                await press("escape")
                 await press("escape", "j", "L")  # + new folder: the open account
                 assert app.screen.acct.name == "g"
 

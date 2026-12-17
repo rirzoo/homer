@@ -4,6 +4,9 @@ kept here: every change goes straight there and the list is read again."""
 import re
 from email.utils import getaddresses
 
+from rich.cells import cell_len
+from rich.console import Group
+from rich.table import Table
 from rich.text import Text
 from textual import on, work
 from textual.binding import Binding
@@ -35,6 +38,52 @@ def label_name(name):
     return re.sub(r"&([^-]*)-", lambda m: f"+{m[1].replace(',', '/')}-".encode().decode("utf-7") if m[1] else "&", name)
 
 
+def goes(r):
+    """What a rule does: where the mail goes first, then everything else about it."""
+    does = [r["move"]] if r["move"] else []
+    does += [f"label {x}" if does else x for x in r["label"]]
+    if r["label"] and not (r["move"] or r["archive"] or r["delete"]):
+        does.append("label only")
+    does += [word for k, word in (("archive", "archive"), ("delete", "delete"), ("read", "mark read")) if r[k]]
+    does += [f"forward to {x}" for x in r["forward"]]
+    does = does or ["nothing"]
+    if r["name"] and r["name"].casefold() != does[0].casefold():
+        does.append(f"“{r['name']}”")
+    return does + ["off"] * (not r["enabled"]) + ["+ other settings"] * bool(r["other"])
+
+
+def columns(width, *cells):
+    table = Table.grid(padding=(0, 3, 0, 0), expand=True)
+    table.add_column(width=width)
+    table.add_column(ratio=1)
+    table.add_row(*cells)
+    return table
+
+
+class Row:
+    """A rule as a table row. Closed, it has two lines of senders and a count of the rest; open, all of them."""
+
+    def __init__(self, rule, width, full=False):
+        self.rule, self.width, self.full = rule, width, full
+
+    def __rich_console__(self, console, options):
+        first, *rest = goes(self.rule)
+        who, room = [x.lower() for x in self.rule["from"]], max(options.max_width - self.width - 3, 10)
+
+        def senders(n):
+            left = len(who) - n
+            return Text.assemble(", ".join(who[:n]), (f"  +{left} more" if left else "", "dim"))
+
+        n = len(who)
+        if not self.full and len(senders(n).wrap(console, room)) > 2:
+            n = 1
+            while len(senders(n + 1).wrap(console, room)) <= 2:
+                n += 1
+        conds = [Text.assemble((f"{k}: ", "dim"), " or ".join(self.rule[k])) for k in CONDITIONS[1:] if self.rule[k]]
+        yield columns(self.width, Text.assemble((first, "bold"), *((f"\n{x}", "dim") for x in rest)),
+                      Group(*([senders(n)] if who else []), *conds) if who or conds else Text("all mail", "dim"))
+
+
 class RuleList(MailList):
     BINDINGS = [Binding("enter", "select", "edit")]
 
@@ -52,7 +101,7 @@ class RulesScreen(Screen):
 
     def __init__(self, acct):
         super().__init__()
-        self.acct, self.rules, self.busy = acct, [], False
+        self.acct, self.rules, self.busy, self.width, self.open = acct, [], False, 0, None
 
     def compose(self):
         yield Header()
@@ -87,19 +136,30 @@ class RulesScreen(Screen):
     def loaded(self, worker, rules, error):
         if worker.is_cancelled:  # the window was closed, or a newer load is on its way
             return
-        self.busy, self.rules = False, rules or []
-        self.query_one("#rulesnote", Static).update(Text(
-            f"Couldn't load the rules.\n\n{error}" if rules is None else
-            "Rules run on the server, on new mail as it comes in." if rules else "No rules yet. n adds one."))
+        self.busy, self.rules = False, sorted(rules or [], key=lambda r: (not (r["move"] or r["label"]), goes(r)[0].casefold()))
+        self.width = min(max((cell_len(x) for r in self.rules for x in goes(r)), default=0), 30)
+        self.query_one("#rulesnote", Static).update(
+            Group("Rules run on the server, on new mail as it comes in.\n",
+                  columns(self.width, Text("Goes to", "dim"), Text("Senders", "dim"))) if rules else
+            Text("No rules yet. n adds one." if rules is not None else f"Couldn't load the rules.\n\n{error}"))
         self.query_one(Status).say(f"! {error}" if error and rules is not None else "", True)
         lst = self.query_one("#rules", RuleList)
         keep = lst.highlighted or 0
-        lst.set_options([self.row(r) for r in self.rules])
+        self.open = None
+        lst.set_options([x for r in self.rules for x in (Row(r, self.width), None)][:-1])  # None draws a line
         lst.highlighted = min(keep, len(self.rules) - 1) if self.rules else None
 
-    def row(self, r):
-        head = r["name"] + ("" if r["enabled"] else " (off)")
-        return Text.assemble((head.strip() + "  ", "bold") if head else "", describe_rule(r))
+    @on(OptionList.OptionHighlighted)
+    def moved(self, event):
+        """Open the row under the cursor, and close the one it left."""
+        lst, at = event.option_list, event.option_list.highlighted
+        if at == self.open:
+            return
+        for i in (self.open, at):
+            if i is not None:
+                lst.replace_option_prompt_at_index(i, Row(self.rules[i], self.width, i == at))
+        self.open = at
+        self.call_after_refresh(lst.scroll_to_highlight)
 
     def edit(self, rule=None):
         self.app.push_screen(RuleScreen(self.acct, rule), lambda ok: ok and self.reload())
@@ -116,7 +176,9 @@ class RulesScreen(Screen):
         at = self.query_one("#rules", RuleList).highlighted
         if at is not None and not self.busy:
             rule = self.rules[at]
-            text = Text(f"{describe_rule(rule)}\n\nIt goes from the server too. Mail it already moved stays there.")
+            who = rule["from"]
+            short = {**rule, "from": who if len(who) < 5 else [*who[:3], f"{len(who) - 3} more"]}
+            text = Text(f"{describe_rule(short)}\n\nIt goes from the server too. Mail it already moved stays there.")
             self.app.push_screen(ConfirmModal("Delete this rule?", text), lambda ok: ok and self.reload(rule["id"]))
 
     def action_reload(self):

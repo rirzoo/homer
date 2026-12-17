@@ -90,6 +90,8 @@ class Homer(App):
     .box OptionList, .box SelectionList { height: auto; max-height: 14; }
     #srcs { height: 1fr; }
     #rules { height: 1fr; }
+    #rules > .option-list--option { padding: 0 1; text-style: none; }
+    #rules > .option-list--option-highlighted, #rules:focus > .option-list--option-highlighted { text-style: none; }
     #rulesnote { padding: 1 1; height: auto; }
     #ruleform { height: 1fr; }
     #ruleform .label { width: 14; }
@@ -98,9 +100,9 @@ class Homer(App):
     RulesScreen Status, RuleScreen Status { height: auto; max-height: 6; }  /* an error's second line says what to run */
     #explain, #mkdir { padding: 1 1 0 1; height: auto; }
     /* a tinted cursor, not a solid $primary bar, so the colour roles stay readable on the row it's on */
-    #list > .option-list--option-highlighted, #roles > .option-list--option-highlighted {
+    #list > .option-list--option-highlighted, #rules > .option-list--option-highlighted, #roles > .option-list--option-highlighted {
         color: $foreground; background: $primary 15%; }
-    #list:focus > .option-list--option-highlighted, #roles:focus > .option-list--option-highlighted,
+    #list:focus > .option-list--option-highlighted, #rules:focus > .option-list--option-highlighted, #roles:focus > .option-list--option-highlighted,
     #samplelist > .option-list--option-highlighted { color: $foreground; background: $primary 30%; }
     #look { height: 1fr; }
     #lookleft { width: 44; border-right: $homer-rule $homer-rule-color; }
