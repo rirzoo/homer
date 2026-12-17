@@ -867,15 +867,16 @@ else:
                 await pilot.press("c")
                 await pilot.pause(0.3)
                 compose = app.screen
-                assert compose.st["text"].startswith("Dear {first},") and compose.st["cursor"] == 3
-                compose.action_body = lambda: None  # stands in for $EDITOR
+                body = compose.query_one("#body")
+                assert compose.st["text"].startswith("Dear {first},") and body.cursor_location == (2, 0)
                 await pilot.press(*"Kavitha Das <k@x.com>")
                 compose.st["text"] = "See you Friday."
                 await pilot.press("escape", "t")
                 await pilot.pause(0.3)
                 await pilot.press(*"short", "enter")
                 await pilot.pause(0.3)
-                assert compose.st["text"] == "See you Friday.\n\nA.\n" and compose.st["cursor"] == 1
+                assert compose.st["text"] == body.text == "See you Friday.\n\nA.\n"
+                assert body.has_focus and body.cursor_location == (0, 15)  # on the {body} line, to go on writing
                 compose.st["text"] = "Dear {first},\n\nSee you Friday.\n"
                 assert compose.build().get_body(("plain",)).get_content().startswith("Dear Kavitha,")
 
@@ -898,4 +899,151 @@ else:
                 await pilot.press("escape")
 
         asyncio.run(drive8())
+
+        # writing: the box takes every letter while it's focused and the keys are commands only after Esc (D9), with
+        # the mail you're answering beside it, or above it in a narrow window
+        long = email.message_from_bytes(orig.as_bytes() + b"".join(b"line %d\r\n" % i for i in range(60)),
+                                        policy=email.policy.default)
+        fake9 = types.SimpleNamespace(**{
+            **vars(fake), "fetch_raw": lambda *a: long.as_bytes(),
+            "summaries": lambda n, a, f, k, q=None: [row(1, "INBOX", "bob@x.com", "r1", "2026-10-11T10:00:00+05:30")]
+            if f == "INBOX" else []})
+
+        async def drive_reply():
+            tui.app.BACKENDS = {"gmail": fake9}
+            store.CACHE = Path(tmp) / "cache9"
+            app = tui.Homer({"accounts": {"g": {"email": "me@x.com"}}}, "g")
+            app.suspend = contextlib.nullcontext  # a headless run has no terminal to hand over
+            async with app.run_test(size=(120, 30)) as pilot:
+                screen = lambda: "\n".join("".join(s.text for s in strip)
+                                           for strip in app.screen._compositor.render_strips())
+                status = lambda: str(app.screen.query_one(tui.Status).render())
+                await pilot.pause(0.5)
+                await pilot.press("r")
+                await pilot.pause(0.4)
+                compose = app.screen
+                st, body, shown = compose.st, compose.query_one("#body"), compose.query_one("#original")
+                assert "See you" in screen() and "line 3" in screen() and body.has_focus
+                assert shown.region.right <= body.region.x and shown.region.y == body.region.y  # side by side
+                await pilot.press(*"sDqbk", "enter", *"jX")  # commands elsewhere, letters here
+                await pilot.pause(0.1)
+                assert app.screen is compose and st["text"] == st["path"].read_text() == body.text == "sDqbk\njX"
+                msg = compose.build()
+                assert homer.body_text(msg).startswith("sDqbk\njX\n")
+                assert (msg["To"], msg["Cc"], msg["Subject"]) == ("Bob <bob@x.com>", None, "Re: Plans")
+                assert msg["In-Reply-To"] == "<m2@x.com>" and msg["References"] == "<m1@x.com> <m2@x.com>"
+
+                # ctrl+down scrolls the original, not the box; j and k do the same after Esc and type nothing
+                at = body.cursor_location
+                await pilot.press("ctrl+down", "ctrl+down", "ctrl+down", "ctrl+up")
+                await pilot.pause(0.1)
+                assert shown.scroll_y == 2 and body.cursor_location == at and body.has_focus
+                await pilot.press("escape", "j", "j", "k")
+                await pilot.pause(0.1)
+                assert shown.scroll_y == 3 and st["text"] == "sDqbk\njX" and compose.focused is None
+                await pilot.press("tab", "shift+tab")  # to To (From is fixed), and back round past the original
+                await pilot.pause(0.1)
+                assert body.has_focus
+
+                # a narrow window puts the original above the box, live, and leaves room to write in 24 rows
+                await pilot.resize_terminal(80, 24)
+                await pilot.pause(0.3)
+                assert shown.region.bottom <= body.region.y and shown.region.width == 80
+                assert body.region.height >= 4 and shown.region.height >= 4 and "Bob" not in body.text
+                await pilot.resize_terminal(120, 30)
+                await pilot.pause(0.3)
+                assert shown.region.right <= body.region.x
+
+                # ctrl+e: the same text in the editor, on the same line, and back
+                real_run, ran = subprocess.run, []
+
+                def editor(cmd, **kw):
+                    ran.append(cmd)
+                    path = Path(cmd[-1])
+                    path.write_text(path.read_text() + "\nfrom nano")
+                os_env = dict(os.environ)
+                os.environ["VISUAL"] = "nano"
+                subprocess.run = editor
+                try:
+                    await pilot.press("ctrl+e")
+                    await pilot.pause(0.1)
+                    assert ran == [["nano", "+2", str(st["path"])]]
+                    assert st["text"] == body.text == "sDqbk\njX\nfrom nano" and status().startswith("s send")
+                    # an editor that leaves no file, or one that isn't text: what you had is kept
+                    subprocess.run = lambda cmd, **kw: Path(cmd[-1]).unlink()
+                    await pilot.press("b")
+                    await pilot.pause(0.1)
+                    assert "Couldn't read" in status() and st["path"].read_text() == st["text"] == body.text
+                    subprocess.run = lambda cmd, **kw: Path(cmd[-1]).write_bytes(b"caf\xe9")
+                    await pilot.press("b")
+                    await pilot.pause(0.1)
+                    assert "UTF-8" in status() and st["path"].with_suffix(".editor").read_bytes() == b"caf\xe9"
+                    assert st["path"].read_text() == st["text"] == body.text == "sDqbk\njX\nfrom nano"
+                finally:
+                    subprocess.run = real_run
+
+                # an editor that isn't installed: it says so, and nothing is lost, in the templates either
+                try:
+                    os.environ["VISUAL"] = "no-such-editor-9"
+                    await pilot.press("b")
+                    await pilot.pause(0.1)
+                    assert app.screen is compose and "no-such-editor-9, wasn't found" in status()
+                    assert st["text"] == body.text == "sDqbk\njX\nfrom nano"
+                    await pilot.press("t", "ctrl+e")
+                    await pilot.pause(0.2)
+                    assert app.screen is compose and "wasn't found" in status()
+                    await pilot.press("t", *"new", "enter")
+                    await pilot.pause(0.2)
+                    await pilot.press(*"unwritten", "enter")
+                    await pilot.pause(0.2)
+                    assert app.screen is compose and "wasn't found" in status() and "unwritten" not in store.templates()
+                finally:
+                    os.environ.clear()
+                    os.environ.update(os_env)
+
+                # D after Esc discards, and undo brings the text and the original back
+                await pilot.press("D")
+                await pilot.pause(0.2)
+                assert isinstance(app.screen, tui.MainScreen) and not st["path"].exists()
+                await pilot.press("u")
+                await pilot.pause(0.4)
+                assert app.screen.query_one("#body").text == "sDqbk\njX\nfrom nano" and "See you" in screen()
+
+                # ctrl+s right behind the last letters, typed while homer was busy: they're sent too
+                for k in "!?":
+                    app.post_message(events.Key(k, k))
+                app.post_message(events.Key("ctrl+s", None))
+                await pilot.pause(0.4)
+                assert isinstance(app.screen, tui.MainScreen) and "!?" in homer.body_text(app.outbox[0]["msg"])
+                await pilot.press("u")
+                await pilot.pause(0.4)
+                await pilot.press("escape", "D")
+                await pilot.pause(0.2)
+
+                # forward starts in To, with the original alongside
+                await pilot.press("F")
+                await pilot.pause(0.4)
+                assert app.screen.query_one("#to").has_focus and "line 3" in screen()
+                await pilot.press("escape", "D")
+                await pilot.pause(0.2)
+
+                # a new mail: the box has the window to itself, and Enter in Subject goes into it
+                await pilot.press("c")
+                await pilot.pause(0.3)
+                body = app.screen.query_one("#body")
+                assert not app.screen.query("#original") and body.region.width == 120
+                app.screen.query_one("#subject").focus()
+                await pilot.press("enter", "h", "i")
+                await pilot.pause(0.1)
+                assert body.has_focus and app.screen.st["text"] == "hi"
+                # a theme picked over the form keeps the text
+                await pilot.press("ctrl+t", "j", "enter")
+                await pilot.pause(0.3)
+                assert body.text == "hi"
+                await pilot.press("escape", "D")
+                await pilot.pause(0.2)
+                assert isinstance(app.screen, tui.MainScreen)
+
+        from textual import events
+        asyncio.run(drive_reply())
         print("tui ok")

@@ -59,12 +59,14 @@ Back      q or Esc""",
     "compose": """\
 Fields    Tab Shift+Tab or ↓ ↑ move between fields; type to fill in
           ↓ ↑ and Tab or Enter pick an address suggestion
-          Enter in Subject opens your editor for the body
-Commands  Esc leaves the fields, then:
-          s send   b edit body   t template (+ new, ctrl+e edit)
+          Enter in Subject goes to the writing box
+Writing   ctrl+e your own editor, on the same text
+Commands  Esc leaves the fields and the box, then:
+          s send   b your editor   t template (+ new, ctrl+e edit)
           a attach   o open attachment   X remove one
           d save draft   q close (keeps a draft)   D discard
-Anywhere  ctrl+s send""",
+          j k scroll the mail you're answering
+Anywhere  ctrl+s send   ctrl+↑ ctrl+↓ scroll the mail you're answering""",
     "folders": """\
 Move      j k  ↑ ↓
 Open      Enter on a folder opens it; Enter on another account expands it
