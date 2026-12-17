@@ -595,6 +595,8 @@ class MainScreen(Screen):
     def check_action(self, action, parameters):
         """The list's keys are off while the folder pane or the search bar has the focus; the pane's own
         keys (n E R D f) call screen actions too and must stay on."""
+        if action == "folders" and isinstance(self.focused, FolderPane):
+            return True  # f and Esc close the pane
         if action in self.LIST_ONLY and isinstance(self.focused, (FolderPane, Input)):
             return False
         return True

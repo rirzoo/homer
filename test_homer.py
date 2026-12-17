@@ -624,6 +624,13 @@ else:
                 await pilot.press("enter", "s")
                 await pilot.pause(0.2)
                 assert app.screen is main and store.load_maps()["g"]["Feed"] == []
+                for close in ("f", "escape"):  # the pane's own keys close it
+                    await pilot.press("f")
+                    await pilot.pause(0.2)
+                    assert main.has_class("panes")
+                    await pilot.press(close)
+                    await pilot.pause(0.2)
+                    assert not main.has_class("panes") and main.query_one("#list").has_focus
                 await pilot.press("f")
                 await pilot.pause(0.2)
                 main.query_one(tui.FolderPane).highlighted = 0  # the account row
