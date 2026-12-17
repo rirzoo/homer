@@ -25,6 +25,7 @@ from .reader import ReaderScreen
 from .compose import ComposeScreen
 from .modals import ConfirmModal, HelpScreen, MovePicker, NameModal, QuitScreen, open_attachments
 from .folders import MapScreen
+from .rules import RulesScreen
 
 
 class MainScreen(Screen):
@@ -797,6 +798,11 @@ class MainScreen(Screen):
         self.fill_pane(keep=folder)
         tail = "" if daemon.running() else ". They come from the background service: homer daemon enable"
         self.say(f"Notifications for {acct.label} · {folder}: {'on' if folder in notify[acct.name] else 'off'}{tail}")
+
+    def action_rules(self):
+        """L: the server-side rules of the account the cursor is on or in."""
+        pick = self.pane_pick()
+        self.app.push_screen(RulesScreen(self.app.accounts[pick[1] if len(pick) > 1 else self.pane_acct]))
 
     def action_rename_folder(self):
         pick = self.pane_pick()

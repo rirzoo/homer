@@ -81,6 +81,9 @@ def post_form(url, data):
         return json.load(e)
 
 
+TOKEN_AGE = 45 * 60  # seconds; access tokens last about an hour, and the TUI stays open for longer
+
+
 def http_json(url, token, data=None, method=None):
     """JSON request with a bearer token; returns the parsed reply (None if empty). HTTP errors die with the server's text."""
     req = urllib.request.Request(url, None if data is None else json.dumps(data).encode(), method=method,

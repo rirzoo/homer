@@ -10,7 +10,7 @@ from textual.binding import Binding
 from textual.screen import Screen
 from textual.widgets import Footer, Static
 
-from .. import store
+from .. import gmail, store
 from ..cli import BACKENDS
 from . import kitty
 from .base import ROLES, STYLE, clean_view
@@ -89,6 +89,13 @@ class Homer(App):
     .box Input { border: tall $panel-lighten-2; }
     .box OptionList, .box SelectionList { height: auto; max-height: 14; }
     #srcs { height: 1fr; }
+    #rules { height: 1fr; }
+    #rulesnote { padding: 1 1; height: auto; }
+    #ruleform { height: 1fr; }
+    #ruleform .label { width: 14; }
+    #ruleform Select { width: 1fr; }
+    .rulehead { padding: 0 1; color: $text-muted; }
+    RulesScreen Status, RuleScreen Status { height: auto; max-height: 6; }  /* an error's second line says what to run */
     #explain, #mkdir { padding: 1 1 0 1; height: auto; }
     /* a tinted cursor, not a solid $primary bar, so the colour roles stay readable on the row it's on */
     #list > .option-list--option-highlighted, #roles > .option-list--option-highlighted {
@@ -227,5 +234,6 @@ def main(cfg, name):
     if kitty.wanted(cfg) and kitty.open_window():
         return  # homer carries on in its kitty window; this terminal gets its prompt back
     clean_view()
+    gmail.BROWSER = False
     Homer(cfg, name).run()
 
