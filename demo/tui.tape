@@ -6,6 +6,7 @@ Set Width 1400
 Set Height 760
 Set Padding 20
 Set TypingSpeed 45ms
+Set Framerate 15  # at the default 50 the capture drops frames and the GIF plays too fast
 Hide
 Type 'export HOME=/tmp/maya PATH=/tmp/maya/bin:$PATH PS1="$ " && cd && clear'
 Enter

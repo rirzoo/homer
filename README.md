@@ -39,9 +39,9 @@ Listing mail, reading a message and saving its attachment, replying in the same 
 
 ### In the TUI
 
-Opening a conversation, writing a reply in `vi` and sending it, switching to the other account from the folder pane, and trying themes with `ctrl+t`. The recording skips most of the 10-second countdown before the reply goes out.
+The recording opens a conversation, writes a reply beside the mail it answers and sends it, switches to the other account from the folder pane, and tries themes with `ctrl+t`. It skips most of the 10-second countdown before the reply goes out.
 
-![The Homer TUI: a conversation, a reply sent from vi, the folder pane and the theme screen](media/tui.gif)
+![The Homer TUI: a conversation, a reply written beside the original, the folder pane and the theme screen](media/tui.gif)
 
 ## Contents
 
