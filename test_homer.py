@@ -582,14 +582,56 @@ with tempfile.TemporaryDirectory() as tmp:
     inbox[:0] = [row(2, "INBOX", "b@x.com", "t2", "2026-10-11T11:00:00+00:00", unread=True),
                  row(3, "INBOX", "me@x.com", "t3", "2026-10-11T12:00:00+00:00", unread=True)]
     daemon.sync_once()
-    assert said == [("homer · g · Mailbox", "b@x.com: st2")], said
+    assert len(said) == 1 and said[0][0] == "homer · g · Mailbox" and said[0][1].endswith("  b@x.com: st2"), said
     store.save_state({"notify": {"g": ["Archive"]}})
     assert store.load_state() == {"notify": {"g": ["Archive"]}}
     inbox.insert(0, row(4, "INBOX", "c@x.com", "t4", "2026-10-11T13:00:00+00:00", unread=True))
     daemon.sync_once()
     assert len(said) == 1 and len(acct.cached("Mailbox")) == 4  # saved, but Mailbox is no longer announced
     assert not list(acct.dir.glob("*.tmp"))
+
+    # what counts as new, with a full listing (PAGE mails) and older unread mail below it
+    when = lambda i: (datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(hours=i)).isoformat()
+    mail = lambda i, **kw: row(i, "INBOX", "a@x.com", f"t{i}", when(i), unread=True, **kw)
+    fakes.summaries = lambda n, a, f, k, q=None: [dict(m) for m in inbox[:k]] if f == "INBOX" else []
+    store.save_state({"notify": {"g": ["Mailbox"]}})
+    inbox[:] = [mail(i) for i in range(100, 30, -1)]
+
+    def news():
+        said.clear()
+        daemon.sync_once()
+        return [(t, [line.split("  ", 1)[-1] for line in body.split("\n")]) for t, body in said]
+
+    assert news() == []  # Mailbox was off, so turning it on announces nothing that came in meanwhile
+    top = inbox.pop(0)
+    assert news() == []  # archiving a mail lets an older one into the listing: not new
+    inbox.insert(0, top)
+    assert news() == []  # nor is one that comes back (undo)
+    del inbox[:50]
+    assert news() == []  # nor the next page, after the whole listing was archived
+    inbox.insert(0, mail(101))
+    acct.store("Mailbox", acct.fetch("Mailbox", store.PAGE))
+    assert news() == [("homer · g · Mailbox", ["a@x.com: st101"])]  # new, though the TUI synced it first
+    inbox[:0] = [mail(i) for i in range(108, 101, -1)]
+    assert news() == [("homer · g · 7 new in Mailbox", [f"a@x.com: st{i}" for i in range(108, 103, -1)] + ["and 2 more"])]
+    inbox[:] = [{**mail(109), "when": datetime.now(timezone.utc).isoformat()}]
+    assert news() == [("homer · g · Mailbox", ["a@x.com: st109"])]  # new mail in a folder you just emptied
+    assert news() == []
+
+    # accounts sync at the same time: each waits here for the other
+    both = threading.Barrier(2, timeout=5)
+    fakes.special_folders = lambda n, a: both.wait() >= 0 and {r"\Inbox": "INBOX"}
+    homer.load_config = lambda: {"accounts": {n: {"email": f"{n}@x.com"} for n in ("p", "q")}}
+    daemon.sync_once()
+    assert all(store.Account(n, {"email": "x"}, fakes, {}).fresh("Mailbox") for n in ("p", "q"))
     homer.load_config, cli.BACKENDS, daemon.notify = real
+
+# notify-send reads the body as markup and expands backslashes, and a subject can hold anything
+ran, real_run = [], subprocess.run
+subprocess.run = lambda args, **kw: ran.append(args)
+daemon.notify("t", "C:\\new <b>&")
+subprocess.run = real_run
+assert ran[0][-2:] == ["t", "C:\\\\new &lt;b&gt;&amp;"], ran
 print("daemon ok")
 
 # the TUI itself, driven headless against a fake backend: archive + undo, then send a mail
