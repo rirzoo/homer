@@ -401,7 +401,7 @@ logins = []
 gmail.post_form = lambda url, data: {"error": "invalid_grant"}
 gmail.secret_get = lambda name, kind: "rt"
 gmail.http_json = lambda url, tok, data=None, method=None: {"filter": [], "token": tok}
-gmail._google_login = lambda name, acct: logins.append(name) or gmail._gtokens.update({name: "fresh"})
+gmail._google_login = lambda name, acct: logins.append(name) or gmail._gtokens.update({name: ("fresh", time.time())})
 gmail._gtokens.clear()
 with contextlib.redirect_stderr(io.StringIO()) as err:
     assert gmail._api("g", gacct, "/settings/filters")["token"] == "fresh" and logins == ["g"]
@@ -424,6 +424,72 @@ except SystemExit as e:
 finally:
     http.server.HTTPServer, gmail.webbrowser.open = real_server, real[4]
 print("rules ok")
+
+# editing rules: an empty list, move "" and archive False take a part off; None leaves it alone
+def gm(changes, add=(), rm=(), **action):
+    """What's left of a filter's action after the changes."""
+    base = {"criteria": {"from": "a@x.com"}, "action": {"addLabelIds": list(add), "removeLabelIds": list(rm), **action}}
+    new = gmail._native({**blank, **changes}, base, lambda name: "Label_" + name)
+    assert new["criteria"] == base["criteria"]
+    return new["action"]
+
+
+moves = dict(add=["Label_7", "STARRED"], rm=["INBOX", "UNREAD"])
+assert gm({}, **moves) == {"addLabelIds": ["Label_7", "STARRED"], "removeLabelIds": ["INBOX", "UNREAD"]}
+assert gm({"move": ""}, **moves) == {"addLabelIds": ["STARRED"], "removeLabelIds": ["UNREAD"]}  # back in the inbox
+assert gm({"move": "", "archive": True}, **moves) == {"addLabelIds": ["STARRED"], "removeLabelIds": ["INBOX", "UNREAD"]}
+assert gm({"archive": False}, **moves) == gm({}, **moves)  # it's a move, which skips the inbox too
+assert gm({"move": ""}, add=["Label_9", "Label_7"], rm=["INBOX"]) == {"addLabelIds": ["Label_7"]}  # the one _rule shows
+assert gm({"move": ""}, add=["Label_7"]) == {"addLabelIds": ["Label_7"]}  # only a label, never a move
+assert gm({"archive": False}, rm=["INBOX", "UNREAD"]) == {"removeLabelIds": ["UNREAD"]}
+assert gm({"archive": False, "move": "8"}, rm=["INBOX"]) == {"addLabelIds": ["Label_8"], "removeLabelIds": ["INBOX"]}
+assert gm({"archive": False, "move": ""}, rm=["INBOX"], forward="b@x.com") == {"forward": "b@x.com"}
+assert gm({"forward": []}, forward="b@x.com") == {}
+assert gmail._native({**blank, "has": []}, gf)["criteria"] == {"from": "a@x.com OR b@x.com"}
+
+assert outlook._native(blank, ol)["actions"] == ol["actions"] and outlook._native(blank, ol)["conditions"] == ol["conditions"]
+n = outlook._native({**blank, "from": [], "move": "", "subject": ["due"]}, ol)  # the exact-address form goes as well
+assert n["conditions"] == {"hasAttachments": True, "subjectContains": ["due"]} and n["actions"] == {"stopProcessingRules": True}
+fw = {"conditions": {"senderContains": ["a"], "subjectContains": ["b"]},
+      "actions": {"moveToFolder": "F1", "forwardTo": [{"emailAddress": {"address": "b@x.com"}}]}}
+n = outlook._native({**blank, "subject": [], "forward": []}, fw)
+assert n["conditions"] == {"senderContains": ["a"]} and n["actions"] == {"moveToFolder": "F1"}
+assert outlook._native({**blank, "move": "", "archive": True}, fw, lambda f: f)["actions"]["moveToFolder"] == "archive"
+assert outlook._native({**blank, "has": ["x"]}, {"conditions": None})["conditions"] == {"bodyOrSubjectContains": ["x"]}
+
+# rules tokens are replaced after 45 minutes; a lapsed sign-in opens no browser where nobody would see it (the TUI)
+real = (gmail.post_form, gmail.secret_get, gmail.http_json, gmail._google_login, outlook._token, outlook.http_json)
+asked = []
+gmail.post_form = lambda url, data: asked.append("g") or {"access_token": f"t{len(asked)}"}
+gmail.secret_get = lambda name, kind: "rt"
+gmail.http_json = outlook.http_json = lambda url, tok, data=None, method=None: tok
+outlook._token = lambda name, acct, scope: asked.append("o") or (f"t{len(asked)}", None)
+gmail._gtokens.clear()
+outlook._rules_apis.clear()
+try:
+    for call, kept in ((lambda: gmail._api("g", gacct, "/labels"), gmail._gtokens),
+                       (lambda: outlook._rules_call("g", {}), outlook._rules_apis)):
+        asked.clear()
+        assert [call(), call()] == ["t1", "t1"]
+        kept["g"] = *kept["g"][:-1], time.time() - 44 * 60
+        assert call() == "t1"
+        kept["g"] = *kept["g"][:-1], time.time() - 46 * 60
+        assert [call(), call()] == ["t2", "t2"] and len(asked) == 2
+    gmail.post_form = lambda url, data: {"error": "invalid_grant"}
+    gmail._google_login = lambda name, acct: asked.append("browser")
+    gmail._gtokens.clear()
+    gmail.BROWSER = False
+    try:
+        gmail._api("g", gacct, "/labels")
+        raise AssertionError("a lapsed sign-in should stop here")
+    except SystemExit as e:
+        assert str(e).splitlines()[1] == "run: homer login -a g --rules" and "browser" not in asked
+finally:
+    gmail.BROWSER = True
+    gmail.post_form, gmail.secret_get, gmail.http_json, gmail._google_login, outlook._token, outlook.http_json = real
+    gmail._gtokens.clear()
+    outlook._rules_apis.clear()
+print("rules editing ok")
 
 # S5: the CLI prints mail without terminal control characters, keeping newlines and tabs
 assert cli.plain("a\x1b[31mb\r\x9bc\x07\n\td") == "a[31mbc\n\td"
@@ -848,6 +914,168 @@ else:
                 assert opts["background_image"] == "none" and opts["transparent_background_colors"] == ""
 
         asyncio.run(drive7())
+
+        # rules: L in the folder pane lists the account's; the form sends only what changed, and stays until it's saved
+        empty = {**blank, **{k: [] for k in ("from", "to", "subject", "has", "label", "forward")}, "enabled": True,
+                 "archive": False, "read": False, "delete": False, "other": False, "name": ""}
+        rules = {"g": [{**empty, "id": "G1", "from": ["bank@x.com"], "move": "Bills", "read": True},
+                       {**empty, "id": "G2", "subject": ["Sale, [today] only"], "label": ["News"]},
+                       {**empty, "id": "G3", "read": True, "other": True}],  # only conditions homer doesn't show
+                 "inst": [{**empty, "id": "O1", "name": "Dean", "enabled": False, "from": ["dean@x.com"],
+                           "move": "Deep folder"}]}
+        sent, fail, gate = [], {}, threading.Event()
+        gate.set()
+
+        def served(fn):
+            def call(n, a, *args):
+                gate.wait(5)
+                if fn in fail:
+                    raise SystemExit(fail[fn])
+                if fn == "rules_list":
+                    return [dict(r) for r in rules[n]]
+                sent.append((fn, *args))
+                if fn == "rm_rule":
+                    rules[n] = [r for r in rules[n] if r["id"] != args[0]]
+            return call
+        ruled = types.SimpleNamespace(**{
+            **vars(fake), "folders": lambda n, a: ["INBOX", "Bills", "R&-D", "Caf&AOk-", "[Gmail]/All Mail"],
+            **{fn: served(fn) for fn in ("rules_list", "add_rule", "edit_rule", "rm_rule")}})
+
+        async def drive_rules():
+            tui.app.BACKENDS = {"gmail": ruled, "outlook": ruled}
+            app = tui.Homer({"accounts": {"g": {"email": "me@x.com"},
+                                          "inst": {"email": "me@i.com", "provider": "outlook"}}}, "g")
+            async with app.run_test(size=(110, 30)) as pilot:
+                async def press(*keys):
+                    await pilot.press(*keys)
+                    await pilot.pause(0.3)
+
+                def shown():
+                    return "\n".join(s.text.rstrip() for s in app.screen._compositor.render_strips())
+
+                def status():
+                    return str(app.screen.query_one(tui.Status).render())
+
+                def field(k):
+                    return app.screen.query_one(f"#{k}")
+
+                await pilot.pause(0.5)
+                await press("f", "L")  # on a folder of g
+                assert isinstance(app.screen, tui.RulesScreen) and app.screen.acct.name == "g"
+                assert "\nfrom: bank@x.com -> move to Bills, mark read\n" in shown(), shown()
+                assert "\nsubject: Sale, [today] only -> label News\n" in shown()
+                await press("enter")
+                assert isinstance(app.screen, tui.RuleScreen) and field("from").value == "bank@x.com"
+                assert [n for _, n in field("move")._options][1:] == ["Bills", "R&D", "Café"]  # labels of yours, decoded
+                assert not app.screen.query("#name")
+                await press("ctrl+s")
+                assert status().startswith("Nothing changed") and sent == []
+                await press("end", *" OR card@x.com", "ctrl+s")  # only From goes, and the list comes back
+                assert sent.pop() == ("edit_rule", "G1", {**blank, "from": ["bank@x.com", "card@x.com"]})
+                assert isinstance(app.screen, tui.RulesScreen) and not sent
+
+                await press("enter", "ctrl+u", "ctrl+s")  # the last condition can't go
+                assert "would apply to all mail" in status() and sent == []
+                await press(*"bank@x.com")
+                field("read").value = False
+                field("move").clear()
+                await press("ctrl+s")
+                assert "Say what happens" in status() and sent == []
+                field("archive").value = True
+                fail["edit_rule"] = "homer: server 500: no\nrun: something"
+                await press("ctrl+s")
+                assert status() == "! server 500: no\nrun: something" and "run: something" in shown()
+                assert field("from").value == "bank@x.com" and field("archive").value
+                fail.clear()
+                await press("ctrl+s")
+                assert sent.pop() == ("edit_rule", "G1", {**blank, "move": "", "archive": True, "read": False})
+
+                await press("j", "enter")  # a label alone counts as an action
+                assert field("subject").value == "Sale, [today] only"
+                field("subject").value = "Sale, today OR Offer, now"
+                await press("ctrl+s")
+                assert sent.pop() == ("edit_rule", "G2", {**blank, "subject": ["Sale, today", "Offer, now"]})
+                await press("j", "enter")  # never had conditions homer shows, so the rest can still change
+                field("delete").value = True
+                await press("ctrl+s")
+                assert sent.pop() == ("edit_rule", "G3", {**blank, "delete": True})
+
+                await press("n", "ctrl+s")
+                assert "would apply to all mail" in status()
+                await press(*"a@x.com", "ctrl+s")
+                assert "Say what happens" in status()
+                for value, problem in (("b@x.com c@x.com", "look like an address"), ("b@", "look like an address"),
+                                       ("b@x.com, c@x.com", "one address only")):
+                    field("forward").value = value
+                    await press("ctrl+s")
+                    assert problem in status() and sent == [], (value, status())
+                field("forward").value = "b@x.com,"
+                gate.clear()
+                await press("ctrl+s", "ctrl+s", "escape")  # still on its way: no second rule, and no leaving
+                assert isinstance(app.screen, tui.RuleScreen) and status() == "Saving…"
+                await press("ctrl+t")  # the theme window is over the form when the server answers
+                gate.set()
+                await pilot.pause(0.5)
+                await press("escape")
+                await pilot.pause(0.3)
+                assert sent == [("add_rule", {**blank, "from": ["a@x.com"], "forward": ["b@x.com"]})]
+                assert isinstance(app.screen, tui.RulesScreen)
+                sent.clear()
+
+                await press("g", "D")
+                assert "Delete this rule?" in shown() and "from: bank@x.com" in shown()
+                await press("escape")
+                assert sent == [] and len(app.screen.rules) == 3
+                fail["rm_rule"] = "homer: server 500"
+                await press("D", "y")
+                assert status() == "! server 500" and len(app.screen.rules) == 3
+                fail.clear()
+                await press("D", "y")
+                assert sent.pop() == ("rm_rule", "G1") and [r["id"] for r in app.screen.rules] == ["G2", "G3"]
+                await press("question_mark")
+                assert "read them from the server again" in shown()
+                await press("escape")
+
+                fail["rules_list"] = "homer: Google ended it\nrun: homer login -a g --rules"
+                await press("ctrl+r")
+                assert "Google ended it\n run: homer login -a g --rules" in shown() and app.screen.rules == []
+                fail.clear()
+                rules["g"].clear()
+                await press("ctrl+r")
+                assert "No rules yet" in shown()
+                gate.clear()
+                await press("ctrl+r", "escape")  # closed while loading
+                gate.set()
+                await pilot.pause(0.3)
+                assert isinstance(app.screen, tui.MainScreen)
+
+                await press("j", "j", "j", "j", "L")  # past Archive and Trash: inst, a closed account
+                assert app.screen.acct.name == "inst", app.screen.acct.name
+                assert "\nDean (off)  from: dean@x.com -> move to Deep folder\n" in shown()
+                await press("enter")
+                assert field("name").value == "Dean" and not app.screen.query("#archive")
+                assert field("move").value == "Deep folder"  # not in the listing, kept anyway
+                field("name").value = " "
+                await press("ctrl+s")
+                assert "needs a name" in status()
+                field("name").value = "The dean"
+                field("forward").value = "b@x.com, c@x.com"
+                await press("ctrl+s")
+                assert sent.pop() == ("edit_rule", "O1", {**blank, "name": "The dean", "forward": ["b@x.com", "c@x.com"]})
+                await press("enter")
+                field("move").value = "Bills"
+                await press("escape")  # cancel sends nothing
+                assert sent == [] and isinstance(app.screen, tui.RulesScreen)
+                await press("escape", "j", "L")  # + new folder: the open account
+                assert app.screen.acct.name == "g"
+
+        asyncio.run(drive_rules())
+
+        # inside the TUI a lapsed Google sign-in says what to run instead of waiting for a browser
+        real_app, tui.app.Homer = tui.app.Homer, lambda cfg, name: types.SimpleNamespace(run=lambda: done.append(gmail.BROWSER))
+        tui.main({}, None)
+        assert done.pop() is False
+        tui.app.Homer, gmail.BROWSER = real_app, True
 
         # templates: the account's default fills a new mail, t wraps what's written, {first} is the recipient's name
         assert store.apply_template("Hi {first},\n\n{body}\n\nRomir\n", "text\n") == ("Hi {first},\n\ntext\n\nRomir\n", 3)

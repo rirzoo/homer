@@ -71,7 +71,14 @@ Open      Enter on a folder opens it; Enter on another account expands it
 Manage    n new folder   E edit what feeds it   D delete (homer only)
           R rename a folder of yours, or the account the cursor is on
           N desktop notifications for new mail in it on/off (♪; needs homer daemon enable)
+          L the account's rules: filters the server runs on new mail
 Close     f or Esc""",
+    "rules": """\
+Move      j k  ↑ ↓   g G top/bottom
+Rules     Enter edit   n new   D delete
+          ctrl+r read them from the server again
+In a rule Tab Shift+Tab move between fields   ctrl+s save   Esc cancel
+Back      q or Esc""",
 }
 
 

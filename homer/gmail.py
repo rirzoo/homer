@@ -18,7 +18,7 @@ import time
 import urllib.parse
 import webbrowser
 
-from .common import die, http_json, post_form, secret_get, secret_set
+from .common import TOKEN_AGE, die, http_json, post_form, secret_get, secret_set
 
 IDLE = 600  # seconds; a connection unused this long is replaced, since NATs and Gmail drop idle ones silently
 _sessions = {}  # account name -> _Session, reused across calls so the TUI pays connect+login once
@@ -358,7 +358,8 @@ GOOGLE_SCOPE = "https://www.googleapis.com/auth/gmail.settings.basic https://www
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
 GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me"
 _FIELDS = ("from", "to", "subject")
-_gtokens = {}
+_gtokens = {}  # account name -> (access token, when we got it); wall clock, since a laptop's sleep counts too
+BROWSER = True  # the TUI turns it off: there, waiting for a sign-in in the browser looks like homer hanging
 
 
 def _google_client(name, acct):
@@ -408,36 +409,43 @@ def _google_login(name, acct):
     if "refresh_token" not in tok:
         die(f"Google sign-in failed: {tok.get('error_description', tok)}")
     secret_set(name, "refresh_token", tok["refresh_token"])
-    _gtokens[name] = tok["access_token"]
+    _gtokens[name] = tok["access_token"], time.time()
     rules_list(name, acct)  # prove the token can read filters
 
 
 def _api(name, acct, path, data=None, method=None):
-    if name not in _gtokens:
+    if time.time() - _gtokens.get(name, ("", 0))[1] > TOKEN_AGE:
         cid, secret = _google_client(name, acct)
         rt = secret_get(name, "refresh_token") or die(f"Gmail filters aren't linked yet; run: homer login -a {name} --rules")
         tok = post_form(GOOGLE_TOKEN, {"grant_type": "refresh_token", "refresh_token": rt,
                                        "client_id": cid, "client_secret": secret})
         if tok.get("error") == "invalid_grant":  # an app in Testing loses its sign-in after 7 days
-            print("homer: Google ended Homer's access to your filters (it does that every 7 days for apps in "
-                  "Testing); opening the sign-in page", file=sys.stderr, flush=True)
+            ended = "Google ended Homer's access to your filters (it does that every 7 days for apps in Testing)"
+            if not BROWSER:
+                die(f"{ended}\nrun: homer login -a {name} --rules")
+            print(f"homer: {ended}; opening the sign-in page", file=sys.stderr, flush=True)
             _google_login(name, acct)  # stores the new token in _gtokens
         else:
             _gtokens[name] = tok.get("access_token") or die(
-                f"{tok.get('error_description', tok)}\nrun: homer login -a {name} --rules")
-    return http_json(GMAIL_API + path, _gtokens[name], data, method)
+                f"{tok.get('error_description', tok)}\nrun: homer login -a {name} --rules"), time.time()
+    return http_json(GMAIL_API + path, _gtokens[name][0], data, method)
 
 
 def _label_ids(name, acct):
     return {lab["name"]: lab["id"] for lab in _api(name, acct, "/labels")["labels"]}
 
 
+def _moved(a):
+    """The label a filter's action moves mail to: a user label (system ones are upper case) while skipping the inbox."""
+    labels = [lid for lid in a.get("addLabelIds", []) if lid.startswith("Label_")]
+    return labels[0] if labels and "INBOX" in a.get("removeLabelIds", []) else None
+
+
 def _rule(f, label_name=lambda lid: lid):
     """Gmail filter -> Homer's rule dict (same shape as outlook._rule). Gmail filters have no names."""
     c, a = f.get("criteria", {}), f.get("action", {})
     add, rm = a.get("addLabelIds", []), a.get("removeLabelIds", [])
-    labels = [lid for lid in add if lid.startswith("Label_")]  # user labels; system ones are upper case
-    move = labels[0] if labels and "INBOX" in rm else None  # label + skip the inbox is Gmail's move
+    labels, move = [lid for lid in add if lid.startswith("Label_")], _moved(a)
     return {"id": f["id"], "name": "", "enabled": True,
             **{k: c[k].split(" OR ") if c.get(k) else [] for k in _FIELDS},
             "has": c["query"].split(" OR ") if c.get("query") else [],
@@ -449,14 +457,20 @@ def _rule(f, label_name=lambda lid: lid):
 
 
 def _native(changes, base=None, label_id=lambda name: name):
-    """Apply Homer's rule changes (None = leave alone) to a Gmail filter, keeping everything Homer doesn't model."""
+    """Apply Homer's rule changes (None = leave alone) to a Gmail filter, keeping everything Homer doesn't model.
+    An empty list, move "" and archive False take that part off the filter."""
     f = copy.deepcopy(base or {})
     f.pop("id", None)
     c, a = f.setdefault("criteria", {}), f.setdefault("action", {})
     for k, field in (*((k, k) for k in _FIELDS), ("has", "query")):
         if changes.get(k) is not None:
             c[field] = " OR ".join(changes[k])
-    add, rm = set(a.get("addLabelIds", [])), set(a.get("removeLabelIds", []))
+    add, rm, moved = set(a.get("addLabelIds", [])), set(a.get("removeLabelIds", [])), _moved(a)
+    if changes.get("move") == "" and moved:
+        add.discard(moved)
+        rm.discard("INBOX")
+    elif changes.get("archive") is False and not moved:  # a move skips the inbox too, and keeps doing so
+        rm.discard("INBOX")
     if changes.get("move"):
         add = {lid for lid in add if not lid.startswith("Label_")} | {label_id(changes["move"])}  # replaces the old folder
         rm.add("INBOX")

@@ -11,7 +11,7 @@ import urllib.parse
 from datetime import datetime
 from pathlib import Path
 
-from .common import die, http_json, post_form, secret_get, secret_set
+from .common import TOKEN_AGE, die, http_json, post_form, secret_get, secret_set
 
 GRAPH_HOST, GRAPH = "graph.microsoft.com", "/v1.0"
 DEFAULT_SCOPE = ("https://graph.microsoft.com/Mail.ReadWrite "
@@ -304,7 +304,7 @@ def summaries(name, acct, folder, n, query=None):
 # --- inbox rules ----------------------------------------------------------------
 
 RULES_SCOPE = "https://graph.microsoft.com/MailboxSettings.ReadWrite"
-_rules_apis = {}  # account name -> (rules url, token, pascal)
+_rules_apis = {}  # account name -> (rules url, token, pascal, when we got the token)
 _OL = {"from": "senderContains", "to": "recipientContains", "subject": "subjectContains", "has": "bodyOrSubjectContains"}
 _OL_ADDR = {"from": "fromAddresses", "to": "sentToAddresses"}  # exact-address forms Outlook's own rule editor makes
 _OL_ACTIONS = {"moveToFolder", "copyToFolder", "markAsRead", "delete", "forwardTo", "stopProcessingRules"}
@@ -322,10 +322,11 @@ def _recase(obj, first):
 def _rules_api(name, acct):
     """Graph needs MailboxSettings.ReadWrite for rules. Apps that can't get it (Microsoft's own clients only get
     their preauthorized Graph scopes) can still reach rules through Outlook REST on the same sign-in."""
-    if name not in _rules_apis:
+    if time.time() - _rules_apis.get(name, (0,))[-1] > TOKEN_AGE:
         tok, err = _token(name, acct, RULES_SCOPE)
         if tok:
-            _rules_apis[name] = (f"https://{GRAPH_HOST}{GRAPH}/me/mailFolders/inbox/messageRules", tok, False)
+            _rules_apis[name] = (f"https://{GRAPH_HOST}{GRAPH}/me/mailFolders/inbox/messageRules", tok, False,
+                                 time.time())
         else:
             # ponytail: Outlook REST v2 is deprecated; if Microsoft turns it off, these accounts lose rules until
             # their app gets MailboxSettings.ReadWrite on Graph
@@ -333,8 +334,9 @@ def _rules_api(name, acct):
             if not tok:
                 die(f"{err}\nrules need the MailboxSettings.ReadWrite permission: add it to your app, "
                     f"then run: homer login -a {name} --rules")
-            _rules_apis[name] = ("https://outlook.office365.com/api/v2.0/me/MailFolders/Inbox/MessageRules", tok, True)
-    return _rules_apis[name]
+            _rules_apis[name] = ("https://outlook.office365.com/api/v2.0/me/MailFolders/Inbox/MessageRules", tok, True,
+                                 time.time())
+    return _rules_apis[name][:3]
 
 
 def _rules_call(name, acct, rid="", data=None, method=None):
@@ -375,23 +377,31 @@ def _rule(r, folder_name=lambda fid: fid):
 
 
 def _native(changes, base=None, folder_id=lambda f: f):
-    """Apply Homer's rule changes (None = leave alone) to a messageRule, keeping everything Homer doesn't model."""
+    """Apply Homer's rule changes (None = leave alone) to a messageRule, keeping everything Homer doesn't model.
+    An empty list and move "" drop that field: a PATCH replaces `conditions` and `actions` whole (Microsoft's example
+    for it sends one action and the rule's other actions are gone), so what's left out is cleared."""
     r = copy.deepcopy(base or {})
-    c, a = r.setdefault("conditions", {}), r.setdefault("actions", {})
+    c, a = r["conditions"], r["actions"] = r.get("conditions") or {}, r.get("actions") or {}
     if changes.get("name"):
         r["displayName"] = changes["name"]
     for k, f in _OL.items():
         if changes.get(k) is not None:
-            c[f] = changes[k]
             c.pop(_OL_ADDR.get(k), None)
+            c[f] = changes[k]
+            if not changes[k]:
+                del c[f]
     dest = "archive" if changes.get("archive") else changes.get("move")
     if dest:
         a["moveToFolder"] = folder_id(dest)
+    elif changes.get("move") == "":
+        a.pop("moveToFolder", None)
     for k, f in (("read", "markAsRead"), ("delete", "delete")):
         if changes.get(k) is not None:
             a[f] = changes[k]
     if changes.get("forward") is not None:
         a["forwardTo"] = [{"emailAddress": {"address": x}} for x in changes["forward"]]
+        if not changes["forward"]:
+            del a["forwardTo"]
     return r
 
 
