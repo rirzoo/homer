@@ -14,7 +14,7 @@ from rich.cells import cell_len, set_cell_size
 from rich.text import Text
 
 from .. import store
-from ..common import attachments, body_text, part_text, sign, signature
+from ..common import attachments, body_text, part_text, save_attachments, sign, signature
 
 
 DOWNLOADS = Path("~/Downloads").expanduser()
@@ -40,6 +40,7 @@ HELP = {
 Move      j k  ↑ ↓   g G top/bottom
 Preview   space b half a page   J K a line
 Open      Enter full view   v open in the browser, images and all
+          O open an attachment in its app, without saving it
 Write     c new   r reply   R reply all   F forward
 Handle    e archive   d delete   m read/unread   M move   u undo
 Select    x select row   Esc clear selection or search
@@ -54,6 +55,7 @@ Quit      q""",
 Scroll    j k  space b   g G top/bottom
 Mails     n p next/previous mail   Enter expand or collapse it
 Open      o links   s save attachments   v open in the browser
+          O open an attachment in its app, without saving it
 Handle    r R F reply/all/forward   e archive   d delete   m read/unread   M move
 Back      q or Esc""",
     "compose": """\
@@ -130,6 +132,17 @@ def inline(part):
     """An image drawn inside the mail (a logo, a signature), as opposed to a file someone attached."""
     return part.get_content_maintype() == "image" and bool(
         part["Content-ID"] or part.get_content_disposition() == "inline")
+
+
+def files_of(msg):
+    """The files someone attached: what a mail lists, and what s and O offer."""
+    return [p for p in attachments(msg) if not inline(p)]
+
+
+def open_part(part):
+    """Open an attachment in its default app, from a copy in VIEW that clean_view() deletes. Returns its name."""
+    open_external(save_attachments([part], VIEW)[0])
+    return part.get_filename()
 
 
 def clean_view():
@@ -230,9 +243,8 @@ def conv_blocks(conv, acct, raws, opened, width, full=False, cursor=None):
         sig = getattr(msg, "signature", None)
         if sig:
             t.append("\n").append_text(bar).append("Signed: " + sig, STYLE["quote"] if sig.startswith("good") else "bold red")
-        ps, ls = attachments(msg), links_of(msg)
+        ps, ls = files_of(msg), links_of(msg)
         images = sum(inline(p) for p in msg.walk() if not p.is_multipart())
-        ps = [p for p in ps if not inline(p)]
         html = msg.get_body(("html",)) is not None
         if html and (images or len(ls) > 3 or msg.get_body(("plain",)) is None):
             note = "Formatted mail" + (f" with {images} image{'s' if images != 1 else ''}" if images else "")

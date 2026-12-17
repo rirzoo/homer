@@ -8,7 +8,7 @@ from textual.widgets import Footer
 from ..common import save_attachments
 from .base import DOWNLOADS, HELP, conv_blocks, loc, open_external, open_in_browser
 from .widgets import ConvView, Header, Status
-from .modals import AttachPicker, HelpScreen, LinkPicker
+from .modals import AttachPicker, HelpScreen, LinkPicker, open_attachments
 
 
 class ReaderScreen(Screen):
@@ -22,6 +22,7 @@ class ReaderScreen(Screen):
         Binding("e", "back('e')", "archive"), Binding("d", "back('d')", show=False),
         Binding("m", "back('m')", show=False), Binding("M", "back('M')", show=False),
         Binding("s", "save", "save"), Binding("o", "links", "open link"), Binding("v", "browser", "browser"),
+        Binding("O", "attachments", show=False),
         Binding("question_mark", "help", "help"), Binding("q,escape", "back('')", "back"),
     ]
 
@@ -91,6 +92,9 @@ class ReaderScreen(Screen):
             saved(save_attachments(self.parts, DOWNLOADS))
         else:
             self.app.push_screen(AttachPicker(self.parts), saved)
+
+    def action_attachments(self):
+        open_attachments(self.app, self.parts, self.query_one(Status).say)
 
     def action_links(self):
         if not self.links:
